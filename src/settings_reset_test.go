@@ -61,6 +61,7 @@ func TestResetAllSettingsRestoresDefaults(t *testing.T) {
 		func() error { return p.setEnabled(false) },
 		func() error { return p.setSound(false) },
 		func() error { return p.setBadge(false) },
+		func() error { return p.setTrayBadge(false) },
 		func() error { return p.setStream(false) },
 		func() error { return p.setKeyword("金币") },
 		func() error { return p.setCategory(notifyCategoryReply, false) },
@@ -148,7 +149,7 @@ func TestResetAllSettingsRestoresDefaults(t *testing.T) {
 	if got := a.updateIntervalPrefs.interval(); got != 6*time.Hour {
 		t.Errorf("检查间隔没有重置到 6 小时：%v", got)
 	}
-	if !p.notificationEnabled() || !p.soundEnabled() || !p.badgeEnabled() || !p.streamEnabled() ||
+	if !p.notificationEnabled() || !p.soundEnabled() || !p.badgeEnabled() || !p.trayBadgeEnabled() || !p.streamEnabled() ||
 		p.keywordText() != "" || p.keywordIsBlacklist() || !p.categoryEnabled(notifyCategoryReply) ||
 		p.burstLimit() != 3 || p.quietOn() || p.quietFromText() != "22:00" || p.quietToText() != "08:00" {
 		t.Errorf("通知设置没有重置：%+v", p)

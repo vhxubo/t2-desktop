@@ -11,15 +11,16 @@ import (
 // 通知偏好：进程级一份（见 appDeps），落盘在 notify.json。所有窗口共用一个
 // 共用这一份开关，改完所有窗口下一帧就按新值画。
 //
-// 默认值都对应「和以前一样」：桌面通知开、提示音开、角标开、实时长连接开、
-// 免打扰关、每次最多 3 条、所有分类都提醒、不按关键词过滤。因此前几个用
-// 反向布尔（disabled / silent / hide_badge / no_stream）落盘，老用户没有这个
-// 文件时不改变任何既有行为。
+// 默认值都对应「和以前一样」：桌面通知开、提示音开、角标开、托盘角标开、
+// 实时长连接开、免打扰关、每次最多 3 条、所有分类都提醒、不按关键词过滤。
+// 因此前几个用反向布尔（disabled / silent / hide_badge / hide_tray_badge /
+// no_stream）落盘，老用户没有这个文件时不改变任何既有行为。
 type notificationPrefsStore struct {
 	dir       string
 	enabled   bool
 	sound     bool
 	badge     bool
+	trayBadge bool
 	stream    bool
 	muted     map[string]bool
 	keyword   string
@@ -90,6 +91,7 @@ type notificationPrefsConfig struct {
 	Disabled         bool     `json:"disabled"`
 	Silent           bool     `json:"silent"`
 	HideBadge        bool     `json:"hide_badge"`
+	HideTrayBadge    bool     `json:"hide_tray_badge"`
 	NoStream         bool     `json:"no_stream"`
 	Muted            []string `json:"muted"`
 	Keyword          string   `json:"keyword"`
@@ -109,6 +111,7 @@ func newNotificationPrefsStore(dir string) *notificationPrefsStore {
 		enabled:   true,
 		sound:     true,
 		badge:     true,
+		trayBadge: true,
 		stream:    true,
 		muted:     map[string]bool{},
 		maxBurst:  3,
@@ -121,6 +124,7 @@ func newNotificationPrefsStore(dir string) *notificationPrefsStore {
 		s.enabled = !cfg.Disabled
 		s.sound = !cfg.Silent
 		s.badge = !cfg.HideBadge
+		s.trayBadge = !cfg.HideTrayBadge
 		s.stream = !cfg.NoStream
 		for _, key := range cfg.Muted {
 			s.muted[key] = true
@@ -144,6 +148,7 @@ func (s *notificationPrefsStore) save() error {
 		Disabled:         !s.enabled,
 		Silent:           !s.sound,
 		HideBadge:        !s.badge,
+		HideTrayBadge:    !s.trayBadge,
 		NoStream:         !s.stream,
 		Keyword:          s.keyword,
 		KeywordBlacklist: s.blacklist,
@@ -166,7 +171,7 @@ func (s *notificationPrefsStore) save() error {
 // Reset 恢复默认通知偏好：各类提醒全开、不过滤、每次最多 3 条、免打扰关闭。
 // 默认值与 newNotificationPrefsStore 一致；不动 now（测试里的固定时钟）。
 func (s *notificationPrefsStore) Reset() error {
-	s.enabled, s.sound, s.badge, s.stream = true, true, true, true
+	s.enabled, s.sound, s.badge, s.trayBadge, s.stream = true, true, true, true, true
 	s.muted = map[string]bool{}
 	s.keyword, s.blacklist = "", false
 	s.maxBurst = 3
@@ -186,6 +191,7 @@ func (a *app) syncNotifyDrafts() {
 func (s *notificationPrefsStore) notificationEnabled() bool { return s.enabled }
 func (s *notificationPrefsStore) soundEnabled() bool        { return s.sound }
 func (s *notificationPrefsStore) badgeEnabled() bool        { return s.badge }
+func (s *notificationPrefsStore) trayBadgeEnabled() bool    { return s.trayBadge }
 func (s *notificationPrefsStore) streamEnabled() bool       { return s.stream }
 func (s *notificationPrefsStore) keywordText() string       { return s.keyword }
 func (s *notificationPrefsStore) keywordIsBlacklist() bool  { return s.blacklist }
@@ -236,6 +242,15 @@ func (s *notificationPrefsStore) setBadge(on bool) error {
 		return nil
 	}
 	s.badge = on
+	return s.save()
+}
+
+// setTrayBadge 只管托盘图标上的未读数，不影响窗口里的铃铛角标。
+func (s *notificationPrefsStore) setTrayBadge(on bool) error {
+	if s.trayBadge == on {
+		return nil
+	}
+	s.trayBadge = on
 	return s.save()
 }
 
@@ -378,7 +393,7 @@ func (s *notificationPrefsStore) shouldNotify(n *notification) bool {
 // defaultNotificationPrefs 只给 &app{} 这类没有共享依赖的测试对象兜底，不在
 // 包初始化时读用户配置。
 var defaultNotificationPrefs = &notificationPrefsStore{
-	enabled: true, sound: true, badge: true, stream: true,
+	enabled: true, sound: true, badge: true, trayBadge: true, stream: true,
 	muted: map[string]bool{}, maxBurst: 3,
 	quietFrom: "22:00", quietTo: "08:00", now: time.Now,
 }
@@ -403,6 +418,8 @@ func (a *app) saveNotifyPref(target toastTarget, apply func() error) {
 // notificationPrefChanged 让所有受影响的地方按新偏好重画：设置页自身的开关、
 // 主窗口标题栏的铃铛角标、通知窗口操作行里的快捷开关。
 func (a *app) notificationPrefChanged() {
+	// 「隐藏角标」也管托盘图标，开关切了就按新口径重画。
+	a.syncTrayBadgeFromApp()
 	a.redrawSettingsWindow()
 	if a.win != nil {
 		a.win.Invalidate()

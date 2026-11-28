@@ -64,11 +64,15 @@ type desktop struct {
 	app  *app
 
 	// 以下只在主线程读写。
-	tray       *mygo.Tray
-	trayReady  bool
-	quitting   bool
-	schemeWarn string
-	updates    bool
+	tray      *mygo.Tray
+	trayReady bool
+	// trayBadge 记下托盘上已画出的角标，只在主线程读写（见 tray_badge.go）。
+	trayBadge trayBadgeState
+	// trayBadgeApply 是可替换的托盘更新动作，无头测试里换成记录调用。
+	trayBadgeApply func(text string, dark bool)
+	quitting       bool
+	schemeWarn     string
+	updates        bool
 	// mainLoop 表示应用主循环已经跑起来：只有这时才能把工作投到主线程。
 	mainLoop bool
 

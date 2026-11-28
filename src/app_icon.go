@@ -112,11 +112,8 @@ func (b *desktop) applyIcons(dark bool) {
 	if err := mygo.App.Dock.SetIcon(appIconPNG(dark)); err != nil {
 		log.Printf("切换应用图标失败：%v", err)
 	}
-	if b.tray != nil {
-		if err := b.tray.SetIcon(trayIcons.forDark(dark), false); err != nil {
-			log.Printf("切换托盘图标失败：%v", err)
-		}
-	}
+	// 托盘走同一份角标状态：外观变了要按新深浅重画数字，没角标时换回原图。
+	b.applyTrayBadge(dark)
 }
 
 // refreshIcons 供设置窗口保存外观、以及 mygo 的系统外观事件调用。

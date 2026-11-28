@@ -9,15 +9,15 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// 默认值必须和改动前的行为一致：桌面通知 / 提示音 / 角标都开，所有分类都
-// 提醒，每次最多 3 条，没有关键词过滤。老用户没有 notify.json 时不应有任何
-// 行为变化。
+// 默认值必须和改动前的行为一致：桌面通知 / 提示音 / 角标 / 托盘角标都开，
+// 所有分类都提醒，每次最多 3 条，没有关键词过滤。老用户没有 notify.json 时
+// 不应有任何行为变化。
 func TestNotificationPrefsDefaultsAndPersist(t *testing.T) {
 	dir := t.TempDir()
 	s := newNotificationPrefsStore(dir)
-	if !s.notificationEnabled() || !s.soundEnabled() || !s.badgeEnabled() {
-		t.Fatalf("默认值 = 通知 %v / 提示音 %v / 角标 %v，期望全开",
-			s.notificationEnabled(), s.soundEnabled(), s.badgeEnabled())
+	if !s.notificationEnabled() || !s.soundEnabled() || !s.badgeEnabled() || !s.trayBadgeEnabled() {
+		t.Fatalf("默认值 = 通知 %v / 提示音 %v / 角标 %v / 托盘角标 %v，期望全开",
+			s.notificationEnabled(), s.soundEnabled(), s.badgeEnabled(), s.trayBadgeEnabled())
 	}
 	if s.burstLimit() != 3 || s.keywordText() != "" || s.keywordIsBlacklist() {
 		t.Fatalf("默认值 = 每次 %d 条 / 关键词 %q / 黑名单 %v",
@@ -38,6 +38,9 @@ func TestNotificationPrefsDefaultsAndPersist(t *testing.T) {
 	if err := s.setBadge(false); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.setTrayBadge(false); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.setCategory(notifyCategoryReply, false); err != nil {
 		t.Fatal(err)
 	}
@@ -52,8 +55,8 @@ func TestNotificationPrefsDefaultsAndPersist(t *testing.T) {
 	}
 
 	again := newNotificationPrefsStore(dir)
-	if again.notificationEnabled() || again.soundEnabled() || again.badgeEnabled() {
-		t.Error("重读后三个总开关应为关")
+	if again.notificationEnabled() || again.soundEnabled() || again.badgeEnabled() || again.trayBadgeEnabled() {
+		t.Error("重读后四个总开关应为关")
 	}
 	if again.categoryEnabled(notifyCategoryReply) || !again.categoryEnabled(notifyCategoryMention) {
 		t.Error("只应静音「回复」分类")
@@ -121,7 +124,7 @@ func TestNotificationSettingsTogglesPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Frame()
-	for _, label := range []string{"桌面通知", "通知提示音", "显示未读角标", "弹窗提醒的消息类型", "提醒关键词", "关键词匹配", "每次事件最多弹"} {
+	for _, label := range []string{"桌面通知", "通知提示音", "显示未读角标", "托盘图标显示未读数", "弹窗提醒的消息类型", "提醒关键词", "关键词匹配", "每次事件最多弹"} {
 		if !st.HasText(label) {
 			t.Errorf("通知设置页缺少 %q：%q", label, st.Texts())
 		}
@@ -140,6 +143,13 @@ func TestNotificationSettingsTogglesPersist(t *testing.T) {
 	st.Frame()
 	if a.notifPrefs().soundEnabled() {
 		t.Error("点「通知提示音」后没有关闭")
+	}
+	if err := st.Click("托盘图标显示未读数"); err != nil {
+		t.Fatal(err)
+	}
+	st.Frame()
+	if a.notifPrefs().trayBadgeEnabled() {
+		t.Error("点「托盘图标显示未读数」后没有关闭")
 	}
 	if err := st.Click("回复"); err != nil {
 		t.Fatal(err)
@@ -167,7 +177,7 @@ func TestNotificationSettingsTogglesPersist(t *testing.T) {
 	}
 
 	again := newNotificationPrefsStore(a.notifPrefs().dir)
-	if again.notificationEnabled() || again.soundEnabled() || again.categoryEnabled(notifyCategoryReply) {
+	if again.notificationEnabled() || again.soundEnabled() || again.trayBadgeEnabled() || again.categoryEnabled(notifyCategoryReply) {
 		t.Fatal("通知设置没有写进 notify.json")
 	}
 	if again.keywordText() != "金币" || again.burstLimit() != 5 {

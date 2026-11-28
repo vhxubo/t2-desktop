@@ -952,7 +952,7 @@ func (a *app) setKeepWatchLater(on bool) {
 }
 
 /* ------------------------------------------------------------------
-   通知一块：桌面通知、提示音、角标、长连接、免打扰、分类、关键词
+   通知一块：桌面通知、提示音、角标、托盘角标、长连接、免打扰、分类、关键词
   --------------------------------------------------------------- */
 
 // notificationSettingsSection 是「通知」一块。开关立即落盘、进程级共享；关键词
@@ -962,7 +962,7 @@ func (a *app) notificationSettingsSection(c *ui.Context) {
 	p := a.notifPrefs()
 	settingsSection(c, "通知", func() {
 		settingsDescription(c, "这里只管桌面弹窗：关掉通知后消息仍会进通知窗口、未读数照常更新。"+
-			"这份设置进程级共享，改完立即生效。", 3)
+			"「显示未读角标」是总开关；托盘图标的角标可再单独关掉。进程级共享，改完立即生效。", 3)
 
 		if v := settingsCheckbox(c, "桌面通知", p.notificationEnabled()); v != p.notificationEnabled() {
 			a.saveNotifyPref(toastSettings, func() error { return p.setEnabled(v) })
@@ -972,6 +972,10 @@ func (a *app) notificationSettingsSection(c *ui.Context) {
 		}
 		if v := settingsCheckbox(c, "显示未读角标", p.badgeEnabled()); v != p.badgeEnabled() {
 			a.saveNotifyPref(toastSettings, func() error { return p.setBadge(v) })
+		}
+		// 托盘图标的角标单独给一个开关：桌面铃铛与托盘菜单的提示不受它影响。
+		if v := settingsCheckbox(c, "托盘图标显示未读数", p.trayBadgeEnabled()); v != p.trayBadgeEnabled() {
+			a.saveNotifyPref(toastSettings, func() error { return p.setTrayBadge(v) })
 		}
 		if v := settingsCheckbox(c, "实时长连接", p.streamEnabled()); v != p.streamEnabled() {
 			a.saveNotifyPref(toastSettings, func() error { return p.setStream(v) })

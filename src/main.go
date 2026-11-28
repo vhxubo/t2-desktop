@@ -921,10 +921,13 @@ func (a *app) replaceAuth(auth *AuthManager) {
 func (a *app) publish(fn func()) {
 	if a.win == nil {
 		fn()
+		a.syncTrayBadgeFromApp()
 		return
 	}
 	a.win.Update(func() {
 		fn()
+		// 未读数等状态在 fn 里改动，托盘角标跟着更新（去重后多数帧是空操作）。
+		a.syncTrayBadgeFromApp()
 		// 主窗口、通知窗口、设置窗口、「我的」窗口、金币窗口与发帖窗口读的是
 		// 同一份状态：改完之后另外几个窗口也要重建，否则它们显示的仍是上一帧
 		// 的未读数、代理状态、缓存大小或账号资料。
@@ -1644,6 +1647,8 @@ func (a *app) onAuthChanged(err error) {
 	if err == nil && a.auth.loggedIn() {
 		a.cancelAuthGate("")
 	}
+	// 登录 / 退出会改未读与角标偏好口径，托盘图标同步一次（去重后是空操作）。
+	a.syncTrayBadgeFromApp()
 }
 
 func (a *app) view(c *ui.Context) {

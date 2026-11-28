@@ -84,10 +84,13 @@ func (d *desktop) startTray() {
 	if d.tray != nil {
 		return
 	}
+	dark := currentIconDark()
 	tray, err := mygo.NewTray(mygo.TrayOptions{
-		ID:      trayID,
-		Icon:    trayIcons.forDark(currentIconDark()),
-		ToolTip: trayToolTip,
+		ID:   trayID,
+		Icon: trayIcons.forDark(dark),
+		// macOS 的未读角标走菜单栏标题；等宽让数字变化时标题宽度不跳。
+		MonospacedTitle: true,
+		ToolTip:         trayToolTip,
 	})
 	if err != nil {
 		log.Printf("托盘图标不可用：%v", err)
@@ -96,6 +99,8 @@ func (d *desktop) startTray() {
 	d.tray = tray
 	// 记下托盘真的建出来了：只有这时「关闭窗口收进托盘」才敢藏窗口。
 	d.trayReady = true
+	// 启动时可能已有未读数（重新登录、恢复会话），建好就画一次。
+	d.syncTrayBadge(dark)
 	// 平时不挂菜单：有菜单时左键会弹菜单，而不是回到窗口。右键才临时挂上
 	// 一份，见 showTrayMenu。
 	tray.OnClick(d.showMainWindowFromTray)
@@ -137,6 +142,7 @@ func (d *desktop) destroyTray() {
 	}
 	d.tray = nil
 	d.trayReady = false
+	d.trayBadge.reset()
 	tray.Destroy()
 }
 
@@ -177,15 +183,16 @@ func (d *desktop) trayMenu() *mygo.Menu {
 	}
 	items := []*mygo.MenuItem{}
 	if auth != nil && auth.loggedIn() {
-		// 通知入口不再写「已登录」，未读数复用标题栏铃铛的口径：0 不显示
-		// 角标，三位数以上收成 99+。
+		// 通知入口不再写「已登录」，未读数走与标题栏铃铛同一份口径：0 不
+		// 显示角标，三位数以上收成 99+。菜单角标只受总开关管，关掉「托盘
+		// 图标显示未读数」时这里仍保留未读提示。
 		notifications := &mygo.MenuItem{
 			ID:    trayNotificationsID,
 			Label: "通知",
 			Icon:  trayNotificationsMI,
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.showNotifications() },
 		}
-		if unread := unreadCountText(a.unread); unread != "" {
+		if unread := a.trayMenuBadgeText(); unread != "" {
 			notifications.Badge = unread
 			notifications.BadgeShape = mygo.BadgeShapePill
 		}
