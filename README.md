@@ -257,7 +257,8 @@ Go 源码、嵌入资源（图标、字体）与字典数据统一放在 `src/` 
 
 | 模块 | 主要文件 |
 | --- | --- |
-| 入口与主窗口 | `main.go`、`desktop.go`、`app_window.go` |
+| 入口与主窗口 | `main.go`（进程入口）、`app.go`、`app_deps.go`、`app_events.go`、`app_session.go`、`desktop.go`、`app_window.go` |
+| 界面外壳 | `shell_view.go`、`titlebar.go`、`sidebar.go`、`feed_load.go`、`feed_rows.go`、`login_view.go`、`tab_state.go` |
 | 授权 / 令牌 | `auth.go`、`auth_ui.go`、`auth_gate.go` |
 | 列表与解码 | `api.go`、`rows.go`、`post_read.go`、`rate_limit.go` |
 | 帖子详情 | `detail.go`、`detail_ui.go`、`detail_window.go`、`detail_cache.go`、`article_render.go` |

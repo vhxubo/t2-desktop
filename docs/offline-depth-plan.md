@@ -25,7 +25,7 @@
 | 金币 / 阅读历史 / 稍后再看 / 已读 | 已有 | 不变 | `offline_cache.go` |
 | 信息流列表缓存 | **缺失** | 新增 `feed:` 分组，只存首屏 | `feed_cache.go` |
 | 离线态机 | 已有 | 复用，不新增状态机 | `netstatus.go` |
-| 静默刷新与保滚动 | 已有 | 复用，仅在成功后写缓存 | `main.go` 的 `refreshTabSilently` / `mergeFreshPage` |
+| 静默刷新与保滚动 | 已有 | 复用，仅在成功后写缓存 | `feed_load.go` 的 `refreshTabSilently` / `mergeFreshPage` |
 | 本地 KV | 拆文件、按前缀分组 | 新增 `feed` 分片，自然并入 | `offline_store.go` |
 
 实施前的关键落差：
@@ -93,7 +93,7 @@
 
 1. `offline_cache.go`：新增 `feedCachePrefix`。
 2. 新增 `feed_cache.go`：`feedCacheKey` / `readCachedFeed` / `preloadFeedCache` / `saveCachedFeed` / `markFeedOffline` / `clearFeedCacheState`。
-3. `main.go`：`tabState` 增加 `cacheNote`/`cachedAt`/`fromCache`；`loadSpec` 首屏预载与离线保留；成功后写缓存；`mergeFreshPage` 成功后写缓存；`feedHeader` 显示离线说明；`logoutAccount` 异步清理账号缓存。
+3. `tab_state.go` / `feed_load.go`：`tabState` 增加 `cacheNote`/`cachedAt`/`fromCache`；`loadSpec` 首屏预载与离线保留；成功后写缓存；`mergeFreshPage` 成功后写缓存；`feedHeader` 显示离线说明；`logoutAccount` 异步清理账号缓存。
 4. `detail_cache.go`：评论上限从 1 页放宽到前两页，单篇上限 100 条。
 5. 测试：新增 `feed_cache_test.go`（读写、预载不置 loaded、断网保留、键作用域、清标记）；全量 `go test ./...` 通过。
 
