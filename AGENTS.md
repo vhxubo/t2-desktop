@@ -4,6 +4,13 @@
 
 - Go 源码、嵌入资源（图标、字体）与字典数据在 `src/`；`go.mod`、`mygo.json`、脚本和文档留在仓库根目录。构建与检查命令都在根目录执行。
 
+## 代码组织
+
+- 单个 Go 文件（含测试）控制在 800 行以内。新增能力先找同类文件追加，接近上限就按职责拆到新文件；`src/main.go` 只保留进程入口，不再堆业务代码。
+- 按职责分文件：状态与类型在 `app.go`、`app_deps.go`、`tab_state.go`；列表加载与刷新在 `feed_load.go`；事件、重绘与会话在 `app_events.go`、`app_session.go`；界面外壳在 `shell_view.go`、`titlebar.go`、`sidebar.go`、`feed_rows.go`、`login_view.go`；业务功能按前缀成组（`detail*.go`、`compose*.go`、`coins*.go` 等）。
+- 通用组件与共用逻辑只留一份实现：行表面 `feedRowSurface`、用户标识 `userTag`、头像 `avatarView`、Markdown 选项、错误文案、列表加载与静默刷新等。出现第二处相同逻辑时抽成共享函数并让调用方收敛，不复制粘贴。
+- 已有超长文件（如 `detail_ui.go`、`compose_ui.go`）在改动时按同一规则把相关部分拆出去，不允许继续加长。需要复核时用 `wc -l src/*.go | sort -rn | head -20`。
+
 ## 提交与文案
 
 - 提交信息只用英文，遵循 Conventional Commits：`type(scope): subject`（scope 可省略），类型用 `feat`、`fix`、`refactor`、`test`、`docs`、`chore`。标题用祈使句，约 72 字符以内，不加句号；正文可原样引用代码里的中文字符串。不写工具或代理署名，不同功能分开提交。
