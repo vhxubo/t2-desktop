@@ -313,6 +313,9 @@ type app struct {
 	// 追更内容），给侧边栏对应浏览页挂红点。与 unread 同一次请求拿到，
 	// 只在主线程读写，见 section_unread.go。
 	sectionUnread notificationUnreadCounts
+	// notifThread 缓存回复类消息「原评论」的补拉结果（帖子 + 评论 id → 原文），
+	// 见 notification_context.go。只在 UI 线程读写，网络结果经 publish 回来。
+	notifThread *notificationThreadCache
 	// notifWin 是通知窗口：通知独立成一个 mygo 窗口，不再是主窗口里的页面
 	// 或弹窗。入口见 showNotifications；只在主线程读写。
 	notifWin *mygo.Window

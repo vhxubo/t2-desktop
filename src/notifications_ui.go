@@ -1,10 +1,8 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
@@ -22,13 +20,14 @@ import (
 // 通知窗口：通知不再是主窗口里的页面或弹窗，而是一个独立的小窗口。标题栏
 // 的铃铛（带未读数值）是它的入口，任何窗口、任何 goroutine 都可以调用
 // showNotifications 把它打开。点开一条消息，帖子与评论回到主窗口里打开。
-// 数据、长连接与已读落账在 notify.go。
+// 数据、长连接与已读落账在 notify.go，单条卡片的排版在 notification_card.go。
 //
-// 界面整体走 Lobe UI：列表行、标签、按钮、勾选框、搜索框、转圈与空状态都用
-// lobe-mygo 的组件，颜色取 TokensOf(c)，与主窗口及各附属窗口同一套观感。
-// 消息行走扁平语言：无圆角、无整圈描边，只在行与行之间留一条细分隔线，悬停
-// 铺浅底；不再用圆角描边卡片把每条消息框起来。只有铃铛的红点角标仍是自绘
-// Box：它压在图标右下角且不能越出标题栏，像素几何被测试断言，Lobe 的 Badge
+// 界面整体走 Lobe UI：卡片、标签、按钮、勾选框、搜索框、开关、转圈与空状态
+// 都用 lobe-mygo 的组件，颜色取 TokensOf(c)。窗口自上而下分三层——标题栏、
+// 操作区（状态 + 批量动作 / 搜索 / 分类筛选）、消息列表——每层只放同类的
+// 东西，主要动作（未读、全部已读、已读本页、刷新）在上，次要开关（原生通知）
+// 沉到筛选行右端，视觉权重比主操作低一档。只有铃铛的红点角标仍是自绘 Box：
+// 它压在图标右下角且不能越出标题栏，像素几何被测试断言，Lobe 的 Badge
 // 固定落在内容右上角，不能替代这一定位。
 
 // 通知窗口的默认尺寸。用 StateKey 记住用户把它放在哪、拉成多大，所以这里
@@ -38,6 +37,14 @@ const (
 	notifWindowHeight    = 660
 	notifWindowMinWidth  = 380
 	notifWindowMinHeight = 420
+
+	// notifCardGap 是相邻两张消息卡之间的留白。卡片随正文撑高，靠这条缝隙
+	// 和卡面描边区分「哪一段属于哪条消息」。
+	notifCardGap = 8
+
+	// notifToolbarBreak 是工具区换一种排法的分界宽度：窄于它时，批量动作
+	// 换成第二行、原生通知开关落到筛选条下面，按钮不被挤成省略号。
+	notifToolbarBreak = 470
 )
 
 // unreadCountText 是铃铛上的数值：三位数以上收成 99+，0 返回空串表示不画
@@ -199,6 +206,9 @@ func (a *app) closeNotificationWindow() {
 	}
 	a.notifWin = nil
 	a.setNotificationWindowShown(false)
+	// 原评论缓存跟着窗口一起丢掉：退出登录、关闭全部窗口后不该把上一条会话
+	// 读到的评论原文留在内存里。
+	a.notifThread = nil
 	win.Close()
 }
 
@@ -236,88 +246,204 @@ func (a *app) notificationsWindowView(c *ui.Context) {
 	// Cmd/Ctrl+R 刷新当前列表：和浏览器一致的习惯，不必再去够右上角的小
 	// 刷新按钮。窗口级的快捷键，输入框聚焦时也不耽误。
 	c.OnShortcut(ui.Cmd, ui.KeyR, a.reloadNotifications)
+	// Cmd/Ctrl+↑ 回到最新的一条：长列表里翻到很后面时，不必再把滚轮拨回去。
+	c.OnShortcut(ui.Cmd, ui.KeyUp, a.scrollNotificationsTop)
 
 	idx := notificationTabIndex()
 	if idx < 0 {
 		return
 	}
 	st := a.tabs[idx]
-	unreadText := "无未读"
-	if a.unread > 0 {
-		unreadText = fmt.Sprintf("%d 条未读", a.unread)
-	}
 
 	ui.Column(c).Fill().Children(func() {
-		// 自绘标题栏：拖动窗口、双击最大化，右上角是最小化与关闭，按钮与
-		// 主窗口同一套画法。图标用 Lucide 铃铛，文字走 Lobe 的 display.Text。
-		ui.Row(c).Height(titleBarHeight).FillWidth().AlignItems(ui.Stretch).
-			Background(tk.BgLayout).DragWindow().Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Padding(0, 10).Gap(8).
-				AlignItems(ui.Center).Children(func() {
-				display.Icon(c, lucide.Bell(), display.IconProps{Size: display.IconSmall}).
-					TextColor(tk.Primary)
-				display.Text(c, "通知", display.TextProps{Strong: true, FontSize: 13, Rows: 1})
-				if a.unread > 0 {
-					// 未读数本身就是「只看未读」的快捷入口：点一下切到未读
-					// 筛选，再点回到全部。比在下方分段条里找「未读」更快。
-					toggle := action.Button(c, unreadText, action.ButtonProps{
-						Size: lobetheme.Small, Variant: action.Text,
-					})
-					toggle.Tooltip("只看未读消息；再点一次看全部").OnClick(func() {
-						if st.filter == notificationFilterUnread {
-							a.setNotificationFilter(notificationFilterAll)
-						} else {
-							a.setNotificationFilter(notificationFilterUnread)
-						}
-					})
-				} else {
-					display.Text(c, unreadText, display.TextProps{
-						Type: display.TextSecondary, FontSize: 11, Rows: 1,
-					})
-				}
-				switch {
-				case !a.notifPrefs().streamEnabled():
-					// 关掉长连接是用户的选择，不该显示成「未连接」那样像坏了。
-					display.Text(c, "· 轮询中", display.TextProps{
-						Type: display.TextSecondary, FontSize: 11, Rows: 1,
-					})
-				case a.streamLive:
-					display.Text(c, "· 已连接", display.TextProps{
-						Type: display.TextSuccess, FontSize: 11, Rows: 1,
-					})
-				default:
-					display.Text(c, "· 未连接", display.TextProps{
-						Type: display.TextSecondary, FontSize: 11, Rows: 1,
-					})
-				}
-			})
-			titleBarButton(c, titleMinimize, "最小化", func() {
-				if win := a.notifWin; win != nil {
-					win.Minimize()
-				}
-			})
-			titleBarButton(c, titleClose, "关闭", func() {
-				if win := a.notifWin; win != nil {
-					win.Close()
-				}
-			})
-		})
+		a.notificationTitleBar(c)
 		layout.Divider(c, layout.DividerProps{})
-
-		ui.Column(c).Grow(1).MinHeight(0).Padding(10, 12).Gap(10).Children(func() {
-			a.notificationActions(c, st)
-			// 关键词搜索与分段筛选可以叠加：接口把 keyword 和 type / unread_only
-			// 当独立参数处理。
-			a.notificationSearchRow(c, st)
-			// 分段筛选直接映射接口的 type / unread_only，切换后按新参数重拉。
-			a.notificationFilterRow(c, st)
+		ui.Column(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+			// 操作区固定不滚动：状态、批量动作、搜索与分类始终在视野里，
+			// 列表再长也不用回去找入口。
+			ui.Column(c).FillWidth().Shrink(0).Padding(10, 12, 8, 12).Gap(8).Children(func() {
+				a.notificationStatusRow(c, st)
+				a.notificationSearchRow(c, st)
+				a.notificationFilterRow(c, st)
+			})
 			layout.Divider(c, layout.DividerProps{})
-
-			a.notificationsList(c, st)
+			// 消息列表：卡片之间留缝，靠卡面与间距区分条目。
+			ui.Column(c).Grow(1).MinHeight(0).FillWidth().
+				Padding(notifCardGap, 10).Children(func() {
+				a.notificationPinnedNote(c, st)
+				a.notificationsList(c, st)
+			})
 		})
 	})
 	// 缺权限时就在这个窗口里弹授权：消息列表的请求是从这里发起的。
 	a.authDialogFor(c, toastNotifications)
+}
+
+// notificationTitleBar 是自绘标题栏：拖动窗口、双击最大化，右上角是最小化
+// 与关闭。只留标题和窗口按钮——未读数、连接状态与批量动作都挪到下面一行，
+// 标题栏不再挤着五种信息。
+func (a *app) notificationTitleBar(c *ui.Context) {
+	tk := lobetheme.TokensOf(c)
+	ui.Row(c).Height(titleBarHeight).FillWidth().AlignItems(ui.Stretch).
+		Background(tk.BgLayout).DragWindow().Children(func() {
+		ui.Row(c).Grow(1).MinWidth(0).Padding(0, 10).Gap(8).
+			AlignItems(ui.Center).Children(func() {
+			display.Icon(c, lucide.Bell(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.Primary)
+			display.Text(c, "通知", display.TextProps{Strong: true, FontSize: 13, Rows: 1})
+			display.Text(c, "消息中心", display.TextProps{
+				Type: display.TextSecondary, FontSize: 11, Rows: 1,
+			})
+		})
+		titleBarButton(c, titleMinimize, "最小化", func() {
+			if win := a.notifWin; win != nil {
+				win.Minimize()
+			}
+		})
+		titleBarButton(c, titleClose, "关闭", func() {
+			if win := a.notifWin; win != nil {
+				win.Close()
+			}
+		})
+	})
+}
+
+// notificationStatusRow 是顶部状态与批量操作行：左边是未读计数与连接状态，
+// 右边是「全部已读」「已读本页」「已读选中」与刷新。未读数本身就是「只看
+// 未读」的快捷入口：点一下切到未读筛选，再点回到全部。
+// 窗口窄到放不下一条时拆成两行——状态与刷新在上、批量动作在下——而不是把
+// 每个按钮挤成省略号。
+func (a *app) notificationStatusRow(c *ui.Context, st *tabState) {
+	status := func() {
+		if a.unread > 0 {
+			b := action.Button(c, fmt.Sprintf("%d 条未读", a.unread), action.ButtonProps{
+				Size: lobetheme.Small, Variant: action.Text,
+			})
+			b.Shrink(0).Tooltip("只看未读消息；再点一次看全部").OnClick(func() {
+				if st.filter == notificationFilterUnread {
+					a.setNotificationFilter(notificationFilterAll)
+				} else {
+					a.setNotificationFilter(notificationFilterUnread)
+				}
+			})
+		} else {
+			display.Text(c, "无未读", display.TextProps{
+				Type: display.TextSecondary, FontSize: 11, Rows: 1,
+			}).Shrink(0)
+		}
+		a.notificationStreamStatus(c)
+	}
+	bulk := func() {
+		a.smallAction(c, "全部已读", st.markingAll || (a.unread == 0 && !hasUnreadItem(st.items)),
+			func() { a.markAllNotificationsRead(toastNotifications) })
+		// 「已读本页」= 把当前已加载的未读消息一次性标为已读；它与站点 Web 的
+		// 同名操作一致，底层就是一次带 id 列表的 POST。
+		loadedUnread := len(unreadNotificationIDs(st.items))
+		loadedLabel := "已读本页"
+		if loadedUnread > 0 {
+			loadedLabel = fmt.Sprintf("已读本页 %d", loadedUnread)
+		}
+		a.smallAction(c, loadedLabel, st.loading || loadedUnread == 0,
+			func() { a.markLoadedNotificationsRead(toastNotifications) })
+		if n := notificationSelectionCount(st); n > 0 {
+			a.smallAction(c, fmt.Sprintf("已读选中 %d", n), false,
+				func() { a.markSelectedNotificationsRead(toastNotifications) })
+		}
+	}
+	if w, _ := c.Size(); w > 0 && w < notifToolbarBreak {
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				status()
+				ui.Spacer(c).Grow(1)
+				a.notificationTopButton(c, st)
+				a.smallRefreshButton(c, st.loading, func() { a.reloadNotifications() })
+			})
+			ui.Row(c).FillWidth().Gap(2).AlignItems(ui.Center).Children(bulk)
+		})
+		return
+	}
+	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		status()
+		ui.Spacer(c).Grow(1)
+		bulk()
+		a.notificationTopButton(c, st)
+		a.smallRefreshButton(c, st.loading, func() { a.reloadNotifications() })
+	})
+}
+
+// notificationTopButton 是状态行里的「返回顶部」：列表滚离顶部之后才可用，
+// 点一下直接回到最新的一条（Cmd/Ctrl+↑ 同效）。
+//
+// 它固定在状态行、而不是浮在列表右下角：消息卡占满列表宽度，卡底就是操作
+// 栏，悬浮按钮一定会压住某张卡的「打开原文」。状态行在窗口顶部固定不动，
+// 翻到再深的地方也够得到；按钮位置恒定，只是随是否可回顶变灰，不会因为
+// 出现/消失把旁边的刷新按钮挤来挤去。
+func (a *app) notificationTopButton(c *ui.Context, st *tabState) {
+	b := action.ActionIcon(c, lucide.ArrowUp(), action.ActionIconProps{
+		Size: lobetheme.Small,
+	})
+	b.Label("返回顶部").Tooltip("回到最新的一条消息")
+	b.Disabled(!listScrolled(st))
+	b.OnClick(a.scrollNotificationsTop)
+}
+
+// scrollNotificationsTop 把消息列表的偏移写回顶部。走 ScrollTo 与窗口里
+// 其它「回到第一页」的入口同一套行为，滚动位置由列表自己收敛。
+func (a *app) scrollNotificationsTop() {
+	idx := notificationTabIndex()
+	if idx < 0 {
+		return
+	}
+	a.tabs[idx].list.ScrollTo(0, ui.Start)
+}
+
+// notificationStreamStatus 是实时长连接的状态灯：一个 6 DIP 的圆点加一句
+// 短说明。关掉长连接是用户的选择，所以写「轮询中」而不是「未连接」。
+func (a *app) notificationStreamStatus(c *ui.Context) {
+	tk := lobetheme.TokensOf(c)
+	text, dot := "未连接", tk.TextSecondary
+	switch {
+	case !a.notifPrefs().streamEnabled():
+		text = "轮询中"
+	case a.streamLive:
+		text, dot = "已连接", tk.Success
+	}
+	ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Box(c).Size(6, 6).Radius(999).Background(dot).Shrink(0)
+		display.Text(c, text, display.TextProps{
+			Type: display.TextSecondary, FontSize: 11, Rows: 1,
+		})
+	})
+}
+
+// smallAction 是各窗口复用的一枚轻量文字按钮：直接用 Lobe 的 Button（文字
+// 变体自带透明底与悬停底色），不再给通用 ui.Button 手涂背景、描边与字号。
+// 操作结果仍由 toast 报告，所以这里不留内联反馈。
+func (a *app) smallAction(c *ui.Context, label string, disabled bool, onClick func()) {
+	b := action.Button(c, label, action.ButtonProps{Size: lobetheme.Small, Variant: action.Text})
+	b.Disabled(disabled).Shrink(0)
+	if b.Clicked() {
+		onClick()
+	}
+}
+
+// smallRefreshButton 是各窗口标题行共用的图标式「刷新」：平时只画一枚
+// lucide.RefreshCw，鼠标扫过时给 Lobe ActionIcon 的浅底与说明；请求在途时
+// 退成同尺寸的禁用转圈，避免连点。label 仍是「刷新」，读屏和点击测试照此命中。
+func (a *app) smallRefreshButton(c *ui.Context, busy bool, onClick func()) {
+	const label, tip = "刷新", "重新加载"
+	if busy {
+		b := ui.ButtonBase(c).Size(24, 24).Center().Disabled(true).
+			Radius(6).Background(ui.Transparent).Border(1, ui.Transparent)
+		b.Label(label).Tooltip(tip)
+		b.Children(func() { lobeSpin(c, feedback.SpinProps{CustomSize: 14}) })
+		return
+	}
+	b := action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
+		Size: lobetheme.Small,
+	})
+	b.Label(label).Tooltip(tip)
+	b.OnClick(onClick)
 }
 
 // notificationSearchRow 是通知窗口里的关键词搜索：在自己的通知里按内容
@@ -325,8 +451,8 @@ func (a *app) notificationsWindowView(c *ui.Context) {
 // 或回车才发请求——接口按次计配额，用户还在打字时不该把中间状态发出去。
 func (a *app) notificationSearchRow(c *ui.Context, st *tabState) {
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		// field.Input 返回的是内层输入框，借 Column 的 stretch 把外层那一行
-		// 也撑满，再给输入框本身接上无障碍名与长度上限。
+		// field.Input 返回的是内层输入框，借 Box 的 grow 把外层那一行也撑满，
+		// 再给输入框本身接上无障碍名与长度上限。
 		ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 			in := composeInput(c, &st.keywordDraft, field.InputProps{
 				Placeholder: "在通知里搜内容（1–50 字）",
@@ -334,6 +460,7 @@ func (a *app) notificationSearchRow(c *ui.Context, st *tabState) {
 				Prefix:      lucide.Search(),
 			})
 			in.Label("搜索通知内容").MaxLength(notificationKeywordMax)
+			in.OnSubmit(func() { a.applyNotificationKeyword(st, st.keywordDraft) })
 		})
 		// 搜索按钮始终可点：applyNotificationKeyword 会拦掉相同关键词的重复
 		// 请求，没必要在列表加载时把它画成淡蓝的禁用态。
@@ -381,88 +508,98 @@ func (a *app) applyNotificationKeyword(st *tabState, keyword string) {
 	}
 }
 
-// notificationActions 是窗口里的操作行：全部已读、已读本页、勾选批量、
-// 刷新与原生通知开关。勾选批量只在真勾了消息时出现，避免空按钮占位。
-func (a *app) notificationActions(c *ui.Context, st *tabState) {
-	ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-		a.smallAction(c, "全部已读", st.markingAll || (a.unread == 0 && !hasUnreadItem(st.items)),
-			func() { a.markAllNotificationsRead(toastNotifications) })
-		// 「已读本页」= 把当前已加载的未读消息一次性标为已读；它与站点 Web 的
-		// 同名操作一致，底层就是一次带 id 列表的 POST。
-		loadedUnread := len(unreadNotificationIDs(st.items))
-		loadedLabel := "已读本页"
-		if loadedUnread > 0 {
-			loadedLabel = fmt.Sprintf("已读本页 %d", loadedUnread)
-		}
-		a.smallAction(c, loadedLabel, st.loading || loadedUnread == 0,
-			func() { a.markLoadedNotificationsRead(toastNotifications) })
-		if n := notificationSelectionCount(st); n > 0 {
-			a.smallAction(c, fmt.Sprintf("已读选中 %d", n), false,
-				func() { a.markSelectedNotificationsRead(toastNotifications) })
-		}
-		a.smallRefreshButton(c, st.loading, func() { a.reloadNotifications() })
-		switch {
-		case a.nativeNotifier() == nil:
-			display.Text(c, "原生通知不可用", display.TextProps{
-				Type: display.TextSecondary, FontSize: 11, Rows: 1,
-			})
-		case a.notifPrefs().notificationEnabled():
-			a.smallAction(c, "原生通知：开", false, func() {
-				a.saveNotifyPref(toastNotifications, func() error { return a.notifPrefs().setEnabled(false) })
-			})
-		default:
-			a.smallAction(c, "原生通知：关", false, func() {
-				a.saveNotifyPref(toastNotifications, func() error { return a.notifPrefs().setEnabled(true) })
-			})
-		}
-	})
-}
-
-// smallAction 是各窗口复用的一枚轻量文字按钮：直接用 Lobe 的 Button（文字
-// 变体自带透明底与悬停底色），不再给通用 ui.Button 手涂背景、描边与字号。
-// 操作结果仍由 toast 报告，所以这里不留内联反馈。
-func (a *app) smallAction(c *ui.Context, label string, disabled bool, onClick func()) {
-	b := action.Button(c, label, action.ButtonProps{Size: lobetheme.Small, Variant: action.Text})
-	b.Disabled(disabled)
-	if b.Clicked() {
-		onClick()
-	}
-}
-
-// smallRefreshButton 是各窗口标题行共用的图标式「刷新」：平时只画一枚
-// lucide.RefreshCw，鼠标扫过时给 Lobe ActionIcon 的浅底与说明；请求在途时
-// 退成同尺寸的禁用转圈，避免连点。label 仍是「刷新」，读屏和点击测试照此命中。
-func (a *app) smallRefreshButton(c *ui.Context, busy bool, onClick func()) {
-	const label, tip = "刷新", "重新加载"
-	if busy {
-		b := ui.ButtonBase(c).Size(24, 24).Center().Disabled(true).
-			Radius(6).Background(ui.Transparent).Border(1, ui.Transparent)
-		b.Label(label).Tooltip(tip)
-		b.Children(func() { lobeSpin(c, feedback.SpinProps{CustomSize: 14}) })
-		return
-	}
-	b := action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
-		Size: lobetheme.Small,
-	})
-	b.Label(label).Tooltip(tip)
-	b.OnClick(onClick)
-}
-
-// notificationFilterRow 用 Lobe 的 Segmented 画分段筛选：选项直接来自
-// notificationFilters 的文案，绑定 st.filter；切换后走 setNotificationFilter
-// 清掉旧页并按新参数重拉。Segmented 自己带滑动指示块与选中配色。
+// notificationFilterRow 用 Lobe 的 Segmented 画分类筛选：选项直接来自
+// notificationFilters 的文案（「未读」带上未读数），绑定 st.filter；切换后走
+// setNotificationFilter 清掉旧页并按新参数重拉。右端是原生通知开关，用
+// Switch 而不是文字按钮，权重明显低于左边的批量动作。
 func (a *app) notificationFilterRow(c *ui.Context, st *tabState) {
-	options := make([]string, len(notificationFilters))
-	for i := range notificationFilters {
-		options[i] = notificationFilters[i].Label
-	}
+	options := notificationFilterLabels(a)
 	selected := st.filter
-	action.Segmented(c, &selected, options, action.SegmentedProps{
-		Size: lobetheme.Small, Block: true,
-	}).Tooltip(notificationFilterAt(st.filter).Hint)
+	segmented := func() {
+		action.Segmented(c, &selected, options, action.SegmentedProps{
+			Size: lobetheme.Small, Block: true,
+		}).Tooltip(notificationFilterAt(st.filter).Hint)
+	}
+	if w, _ := c.Size(); w > 0 && w < notifToolbarBreak {
+		// 窄窗口：分段条独占一行，原生通知开关落到它下面并靠右，
+		// 六个分类的文案因此各自完整。
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Box(c).FillWidth().Children(segmented)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Spacer(c).Grow(1)
+				a.notificationNativeToggle(c)
+			})
+		})
+	} else {
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Grow(1).MinWidth(0).Children(segmented)
+			a.notificationNativeToggle(c)
+		})
+	}
 	if selected != st.filter {
 		a.setNotificationFilter(selected)
 	}
+}
+
+// notificationFilterLabels 是分段条上的文案：接口只给总未读数，不给各分类的
+// 未读细分，所以只在「未读」这一项上带数字，不编造其它分类的计数。
+func notificationFilterLabels(a *app) []string {
+	labels := make([]string, len(notificationFilters))
+	for i := range notificationFilters {
+		labels[i] = notificationFilters[i].Label
+		if !notificationFilters[i].UnreadOnly || a == nil || a.unread <= 0 {
+			continue
+		}
+		labels[i] = fmt.Sprintf("%s %d", labels[i], a.unread)
+	}
+	return labels
+}
+
+// notificationNativeToggle 是「原生通知」开关。平台不支持时只写一句不可用，
+// 不给一个点了没反应的开关；可用时是一个小号 Switch，切换结果落回偏好文件。
+func (a *app) notificationNativeToggle(c *ui.Context) {
+	tk := lobetheme.TokensOf(c)
+	if a.nativeNotifier() == nil {
+		display.Text(c, "原生通知不可用", display.TextProps{
+			Type: display.TextSecondary, FontSize: 11, Rows: 1,
+		})
+		return
+	}
+	on := a.notifPrefs().notificationEnabled()
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		display.Text(c, "原生通知", display.TextProps{
+			Type: display.TextSecondary, FontSize: tk.FontSizeSM, Rows: 1,
+		})
+		next := on
+		sw := choice.Switch(c, &next, choice.SwitchProps{Size: lobetheme.Small})
+		sw.Label("原生通知").Tooltip("系统通知中心里提醒新消息")
+		if next != on {
+			a.saveNotifyPref(toastNotifications, func() error {
+				return a.notifPrefs().setEnabled(next)
+			})
+		}
+	})
+}
+
+// notificationPinnedNote 说明「刚标为已读的卡片还留在原位」：未读筛选里
+// 已读的条目不会立刻消失，避免正在读的那一条突然被抽走；刷新或切换筛选后
+// 才真正从「未读」里移除。
+func (a *app) notificationPinnedNote(c *ui.Context, st *tabState) {
+	if st.filter != notificationFilterUnread {
+		return
+	}
+	read := 0
+	for _, it := range st.items {
+		if it.Notif != nil && it.Notif.IsRead {
+			read++
+		}
+	}
+	if read == 0 {
+		return
+	}
+	display.Text(c, fmt.Sprintf("本页 %d 条已标为已读，仍留在原位；刷新后从「未读」中移除。", read),
+		display.TextProps{Type: display.TextSecondary, FontSize: 11, Rows: 2}).
+		FillWidth().Shrink(0)
 }
 
 // notificationsList 画窗口里的消息区：加载中、错误、空状态与列表。
@@ -535,8 +672,12 @@ func (a *app) notificationsList(c *ui.Context, st *tabState) {
 			return i
 		}
 		ui.List(c, &st.list, len(items), func(i int) {
-			a.notificationRow(c, items[i])
-		}).Grow(1).MinHeight(0).Padding(4, 0)
+			// 每条消息一张卡，卡下留一条缝：卡片随正文撑高，靠间距和描边
+			// 分清条目边界。同帖提示只看当前已加载列表里的上一条。
+			ui.Column(c).FillWidth().Padding(0, 0, notifCardGap, 0).Children(func() {
+				a.notificationCard(c, items[i], notificationSameTarget(items, i))
+			})
+		}).Grow(1).MinHeight(0)
 		a.loadMoreFooter(c, st.moreErr, st.loading, func() {
 			a.loadFor(toastNotifications, idx, st.page)
 		})
@@ -550,6 +691,30 @@ func (a *app) notificationsList(c *ui.Context, st *tabState) {
 			}
 		}
 	}
+}
+
+// notificationSameTarget 报告第 i 条与上一条是否指向同一个目标。只做当前
+// 已加载列表内的视觉关联：不改顺序、不改分页归属，跨页的同帖不合并。
+// 比较时去掉 ?commentId= 这类定位参数，同帖不同楼才认得出是同一处。
+func notificationSameTarget(items []Item, i int) bool {
+	if i <= 0 || i >= len(items) {
+		return false
+	}
+	prev, cur := items[i-1].Notif, items[i].Notif
+	if prev == nil || cur == nil {
+		return false
+	}
+	a := notificationTargetKey(notificationViewOf(prev).TargetURL)
+	b := notificationTargetKey(notificationViewOf(cur).TargetURL)
+	return a != "" && a == b
+}
+
+// notificationTargetKey 是目标的比较键：去掉查询串，只留帖子/文章本身。
+func notificationTargetKey(target string) string {
+	if i := strings.IndexByte(target, '?'); i >= 0 {
+		return target[:i]
+	}
+	return target
 }
 
 // hasUnreadItem reports whether the loaded page has any unread message. It
@@ -596,6 +761,9 @@ func (a *app) reloadNotifications() {
 		return
 	}
 	resetNotificationQuickReply(st)
+	// 刷新时放开「已经问过」的标记：上次没拉到的原评论再试一次，已经拉到的
+	// 原文留在缓存里，不会重复请求。
+	a.forgetNotificationComments()
 	st.loaded = false
 	st.items = nil
 	st.clearNotificationSelected()
@@ -615,371 +783,4 @@ func resetNotificationQuickReply(st *tabState) {
 	st.quickReplyOpen = ""
 	st.quickReplyDraft = ""
 	st.quickReplyFocus = false
-}
-
-// notificationRow 一条消息就是一行和列表同宽的扁平列表项：勾选框、未读点与
-// 「标为已读」都在行内，表态的表情与人名写在同一行。整行是一张可点的 Lobe
-// Block，点开的是这条消息的目标。
-func (a *app) notificationRow(c *ui.Context, it Item) {
-	n := it.Notif
-	if n == nil {
-		return
-	}
-	tk := lobetheme.TokensOf(c)
-	v := notificationViewOf(n)
-	unread := !n.IsRead
-	st := a.tabs[notificationTabIndex()]
-	reading := st != nil && st.notificationReading(n.ID)
-
-	// 通知行走 Lobe 的扁平列表语言：无圆角、无整圈描边，只在行与行之间留
-	// 一条细分隔线；悬停铺 FillTertiary，整行仍是一张可点的 Block。正文不再
-	// 被卡片边框切碎，与主页列表行、「我的」窗口同一套视觉语言。
-	card := layout.Block(c, layout.BlockProps{Clickable: true, Variant: layout.BlockBorderless}).
-		FillWidth().Padding(a.rowPadY(), 12).Gap(a.rowGap()).Radius(0).
-		BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary)
-	card.Children(func() {
-		ui.Column(c).FillWidth().Gap(a.rowGap()).Children(func() {
-			// 行头：勾选框（仅未读）、未读点、类型、时间，未读时右上角是
-			// 「标为已读」。这些都在行内，每行不再为它们各留一条竖带——旧
-			// 写法把勾选框和「已读」摆在行外面，正文被挤成窄窄一条。
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				if unread && st != nil {
-					was := st.notificationChecked(n.ID)
-					checked := was
-					choice.Checkbox(c, &checked, "", choice.CheckboxProps{Size: 14}).
-						Shrink(0).Label("勾选这条消息").Tooltip("勾选后可批量标记已读")
-					if checked != was {
-						setNotificationSelected(st, n.ID, checked)
-					}
-				}
-				if unread {
-					feedback.Badge(c, feedback.BadgeProps{Color: tk.Primary}, nil).Shrink(0)
-				}
-				display.Tag(c, v.TypeLabel, display.TagProps{
-					Size: lobetheme.Small, Color: notificationTagColor(v.Tone),
-					Variant: display.TagFilled, Round: true,
-				})
-				if v.ActorIsAlias {
-					display.Text(c, "匿名", display.TextProps{
-						Type: display.TextSecondary, FontSize: tk.FontSizeSM, Rows: 1,
-					})
-				}
-				if when := relativeTime(n.CreatedAt); when != "" {
-					display.Text(c, when, display.TextProps{
-						Type: display.TextSecondary, FontSize: tk.FontSizeSM, Rows: 1,
-					})
-				}
-				ui.Spacer(c).Grow(1)
-				if unread {
-					a.notificationQuickReplyAction(c, st, n, v)
-					a.notificationReadAction(c, reading, func() { a.markNotificationRead(toastNotifications, n.ID) })
-				}
-			})
-			switch {
-			case len(v.Reaction.Groups) > 0:
-				// 表态消息：表情合到一行，人名只写一次（见 notificationReactionLine）。
-				a.notificationReactionLine(c, v.Reaction, v.Action)
-			case v.ActorName != "":
-				// 操作者昵称在句首：只有 @昵称（含头像、徽章）是打开资料卡的
-				// 点击区，后面的「回复了 / 评论了」是同一行的普通文字，不跟着
-				// 点开资料卡；聚合表态等没有操作者的消息保持纯文字。
-				ui.Row(c).Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
-					a.userTag(c, userTagSpec{
-						Name:     v.ActorName,
-						Avatar:   v.ActorAvatar,
-						Label:    "@" + v.ActorName,
-						Size:     13,
-						Bold:     true,
-						MaxLines: 2,
-						Badges:   v.ActorBadges,
-						Pro:      v.ActorIsPro,
-					})
-					display.Text(c, v.Action, display.TextProps{
-						Strong: true, FontSize: 13, Rows: 2,
-					})
-				})
-			default:
-				action := v.Action
-				if v.Kind == "reaction" {
-					// 表态消息但服务端没给表情和人名：补一个主语，句子不能只剩动词。
-					action = "有人" + action
-				}
-				display.Text(c, action, display.TextProps{Strong: true, FontSize: 13, Rows: 2})
-			}
-			if v.TargetTitle != "" {
-				display.Text(c, "《"+v.TargetTitle+"》", display.TextProps{
-					FontSize: tk.FontSize, Rows: 1,
-				})
-			}
-			if v.Body != "" {
-				// 消息中心是正文的阅读处：和详情页评论、最新评论走同一个正文
-				// 渲染入口，配图直接画出来、@提及可点开资料卡，而不是把
-				// ![]() 当文字读。消息里的裸图片地址先补成 Markdown 配图。
-				// 不按行数截断，拿到多少正文就画多少。
-				// 用列表模式渲染：正文不占可选取层，点正文和点行头一样落到这条
-				// 消息的目标；配图、@提及与 Markdown 链接仍走各自的点击。
-				a.commentBodyView(c, markdownImageSource(v.Body), a.emojis, true)
-			}
-			if v.Detail != "" {
-				// 系统消息等类型的正文落在 Detail 里，同样不截行。
-				display.Text(c, v.Detail, display.TextProps{
-					Type: notificationDetailTextType(v.DetailTone), FontSize: tk.FontSize,
-				})
-			}
-			if len(v.Meta) > 0 {
-				display.Text(c, strings.Join(v.Meta, " · "), display.TextProps{
-					Type: display.TextSecondary, FontSize: tk.FontSizeSM, Rows: 2,
-				})
-			}
-			if st != nil && st.quickReplyOpen == n.ID {
-				a.notificationQuickReplyEditor(c, st, n, v)
-			}
-		})
-	})
-	// 可访问名说明这一下点开的是什么：读屏读得到，测试也按它取卡片的位置。
-	card.Label("打开消息：" + v.Action)
-	card.OnClick(func() {
-		// 未读消息把 id 带过去，落地到目标评论后再标为已读；已读的消息不用
-		// 再发一次已读请求。
-		id := ""
-		if unread {
-			id = n.ID
-		}
-		a.openNotificationTarget(v.TargetURL, id)
-	})
-}
-
-// notificationReadAction 是未读消息卡片右上角的「标为已读」。它只是卡片里的
-// 一个小动作，不占一整列：Lobe 的文字按钮，悬停换强调色，点它不会连带打开消息。
-func (a *app) notificationReadAction(c *ui.Context, busy bool, onClick func()) {
-	label := "标为已读"
-	if busy {
-		label = "正在标记…"
-	}
-	b := action.Button(c, label, action.ButtonProps{Size: lobetheme.Small, Variant: action.Text})
-	b.Disabled(busy).Tooltip("只把这一条标为已读")
-	if b.Clicked() {
-		onClick()
-	}
-}
-
-/* ------------------------------------------------------------------
-   通知快捷回复
----------------------------------------------------------------- */
-
-// notificationQuickReplyAction 是未读消息卡片右上角的「快捷回复」入口，与
-// 「标为已读」同排，不额外占一行。只对未读消息显示：已读消息已经看过，不再
-// 需要从通知里直接回一句。v.CanReply 由 notificationQuickReplyTarget 判定；
-// 缺帖子定位、或三级评论缺挂载点的消息不出现入口。
-func (a *app) notificationQuickReplyAction(c *ui.Context, st *tabState, n *notification, v notificationView) {
-	if st == nil || n == nil || !v.CanReply || v.ReplyShortID == "" || st.quickReplyOpen == n.ID {
-		return
-	}
-	b := action.Button(c, "快捷回复", action.ButtonProps{
-		Size: lobetheme.Small, Variant: action.Text,
-	})
-	b.Tooltip("直接在这里回复这条消息")
-	if b.Clicked() {
-		if st.quickReplyPosting {
-			a.toast(toastNotifications, "上一条回复还在发送，请稍候")
-			return
-		}
-		st.quickReplyOpen = n.ID
-		st.quickReplyDraft = ""
-		st.quickReplyFocus = true
-	}
-}
-
-// notificationQuickReplyEditor 是展开后的单行回复：输入框与取消 / 发送同一行，
-// 回车发送，只为快速回一句，不铺开评论编辑器。
-func (a *app) notificationQuickReplyEditor(c *ui.Context, st *tabState, n *notification, v notificationView) {
-	if st == nil || n == nil || !v.CanReply || v.ReplyShortID == "" {
-		return
-	}
-	posting := st.quickReplyPosting
-	placeholder := "写一条回复…"
-	if v.ActorName != "" {
-		placeholder = "回复 @" + v.ActorName + "…"
-	}
-	// 输入框的 key 固定成这条消息：展开后上下方的兄弟节点变化，焦点不会漂到
-	// 别的控件上。
-	c.Key("notification-quick-reply-" + n.ID)
-	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-			in := composeInput(c, &st.quickReplyDraft, field.InputProps{
-				Placeholder: placeholder, Size: lobetheme.Small,
-			})
-			in.Label("快捷回复内容").Bind(&st.quickReplyField)
-			if st.quickReplyFocus {
-				st.quickReplyField.Focus(c)
-				st.quickReplyFocus = false
-			}
-			st.quickReplyField.OnShortcut(c, 0, ui.KeyEnter, func() {
-				a.submitNotificationQuickReply(st, n, v)
-			})
-		})
-		if action.Button(c, "取消", action.ButtonProps{
-			Size: lobetheme.Small, Variant: action.Text,
-		}).Disabled(posting).Clicked() {
-			st.quickReplyOpen = ""
-			st.quickReplyDraft = ""
-			st.quickReplyFocus = false
-		}
-		if a.auth == nil || !a.auth.loggedIn() {
-			if action.Button(c, "登录", action.ButtonProps{
-				Size: lobetheme.Small, Variant: action.Primary,
-			}).Tooltip("登录后回复").Disabled(posting).Clicked() {
-				a.submitNotificationQuickReply(st, n, v)
-			}
-			return
-		}
-		sendLabel := "发送"
-		if posting {
-			sendLabel = "发送中"
-		}
-		if action.Button(c, sendLabel, action.ButtonProps{
-			Size: lobetheme.Small, Variant: action.Primary,
-		}).Disabled(posting).Clicked() {
-			a.submitNotificationQuickReply(st, n, v)
-		}
-	})
-}
-
-// submitNotificationQuickReply 发一次快捷回复。未登录时先走授权弹窗，登录
-// 成功后由用户自己再点发送；缺 write:comment 时同样走授权弹窗。
-// 网络结果经 publish 回到 UI 线程，失败保留草稿与输入框。
-func (a *app) submitNotificationQuickReply(st *tabState, n *notification, v notificationView) {
-	if st == nil || n == nil || st.quickReplyPosting {
-		return
-	}
-	content := strings.TrimSpace(st.quickReplyDraft)
-	if content == "" {
-		a.toast(toastNotifications, "回复内容不能为空")
-		return
-	}
-	if !v.CanReply || v.ReplyShortID == "" {
-		a.toast(toastNotifications, "这条消息暂时无法直接回复，请点开帖子回复")
-		return
-	}
-	if a.auth == nil || !a.auth.loggedIn() {
-		a.requestLoginFor(toastNotifications, "登录后才能回复消息。")
-		return
-	}
-	if a.client == nil {
-		return
-	}
-	shortID, target, id := v.ReplyShortID, v.ReplyTarget, n.ID
-	st.quickReplyPosting = true
-	// 与详情页的评论提交同一个超时；App 的 client 走配置的代理，不另建客户端。
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	go func() {
-		defer cancel()
-		_, err := a.client.createReply(ctx, shortID, content, target)
-		a.publish(func() {
-			st.quickReplyPosting = false
-			if err != nil {
-				a.handleAuthErrorFor(toastNotifications, err)
-				a.toast(toastNotifications, "回复失败："+friendlyError(err))
-				return
-			}
-			if st.quickReplyOpen == id {
-				st.quickReplyOpen = ""
-				st.quickReplyDraft = ""
-				st.quickReplyFocus = false
-			}
-			if v.ActorName != "" {
-				a.toast(toastNotifications, "已回复 @"+v.ActorName)
-			} else {
-				a.toast(toastNotifications, "回复已发送")
-			}
-			// 回复本身就是对这条消息的处理：顺手标为已读，未读点与角标随之
-			// 落账（markNotificationRead 自带在途去重）。
-			if !n.IsRead {
-				a.markNotificationRead(toastNotifications, id)
-			}
-		})
-	}()
-}
-
-// notificationReactionLine 画表态消息的「用了什么表情、都有谁」：表情合并成
-// 一行胶囊，不同表情不再各占一组括号；人名去重后只出现一次——同一个人用了两
-// 种表情也只写一个名字——名字之间用顿号相连，超出上限的人用「等 N 人」收尾。
-// 这一行后面接着的就是这条消息要说什么（「表态了你的帖子」）。
-func (a *app) notificationReactionLine(c *ui.Context, o notificationReactionOverview, actionText string) {
-	tk := lobetheme.TokensOf(c)
-	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-		for _, g := range o.Groups {
-			a.notificationReactionChip(c, g)
-		}
-		names := o.People
-		if len(names) > notificationReactionNamesMax {
-			names = names[:notificationReactionNamesMax]
-		}
-		for i, u := range names {
-			if i > 0 {
-				display.Text(c, "、", display.TextProps{
-					Type: display.TextSecondary, FontSize: 11, Rows: 1,
-				})
-			}
-			a.userTag(c, userTagSpec{
-				Name:   u.Name,
-				Avatar: u.Avatar,
-				Label:  "@" + u.Name,
-				Size:   11,
-				Color:  tk.TextSecondary,
-				Badges: u.Badges,
-				Pro:    u.IsPro,
-			})
-		}
-		if others := notificationReactionOthers(o, len(names)); others > 0 {
-			display.Text(c, fmt.Sprintf("等 %d 人", others), display.TextProps{
-				Type: display.TextSecondary, FontSize: 11, Rows: 1,
-			})
-		}
-		display.Text(c, actionText, display.TextProps{FontSize: 12, Rows: 1})
-	})
-}
-
-// notificationReactionChip 是一枚表情胶囊：与详情页的表态摘要是同一套圆角
-// 胶囊。只有一次表态时不写数字，「👍 1」比「👍」更吵。
-func (a *app) notificationReactionChip(c *ui.Context, g notificationReactionGroup) {
-	label := g.Emoji
-	if g.Count > 1 {
-		label = fmt.Sprintf("%s %d", g.Emoji, g.Count)
-	}
-	display.Tag(c, label, display.TagProps{
-		Size: lobetheme.Small, Variant: display.TagOutlined, Round: true,
-	}).Label(fmt.Sprintf("%s，%d 次表态", g.Emoji, g.Count))
-}
-
-// notificationTagColor 把消息语气映射成 Lobe Tag 的状态色，类型标签直接用
-// 组件自己的配色，不再给通用文本手涂颜色（空值是中性色）。
-func notificationTagColor(tone string) display.TagColor {
-	switch tone {
-	case "success":
-		return display.TagSuccess
-	case "warning":
-		return display.TagWarning
-	case "danger":
-		return display.TagError
-	case "primary", "info":
-		return display.TagInfo
-	}
-	return display.TagColor("")
-}
-
-// notificationDetailTextType 把补充文案的语气映射成 Lobe 文本的类型，
-// 颜色由 display.Text 按 token 给出。
-func notificationDetailTextType(tone string) display.TextType {
-	switch tone {
-	case "success":
-		return display.TextSuccess
-	case "warning":
-		return display.TextWarning
-	case "danger":
-		return display.TextDanger
-	case "primary", "info":
-		return display.TextInfo
-	}
-	return display.TextSecondary
 }

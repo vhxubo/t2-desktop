@@ -362,7 +362,7 @@ func TestNotificationStreamToggleStartsFallback(t *testing.T) {
 	a.stopNotificationWatch() // 收掉计时器，避免遗留
 }
 
-// 轮询模式下通知窗口标题栏显示「轮询中」，不显示像故障的「未连接」。
+// 轮询模式下通知窗口的状态行显示「轮询中」，不显示像故障的「未连接」。
 func TestNotificationWindowShowsPollingStatus(t *testing.T) {
 	a := notificationWindowApp(t)
 	if err := a.notifPrefs().setStream(false); err != nil {
@@ -370,10 +370,10 @@ func TestNotificationWindowShowsPollingStatus(t *testing.T) {
 	}
 	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
 	tt.Frame()
-	if !tt.HasText("· 轮询中") {
+	if !tt.HasText("轮询中") {
 		t.Errorf("关掉长连接后应显示轮询状态：%q", tt.Texts())
 	}
-	if tt.HasText("· 未连接") {
+	if tt.HasText("未连接") {
 		t.Errorf("轮询是用户选择，不该显示成未连接：%q", tt.Texts())
 	}
 }

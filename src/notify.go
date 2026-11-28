@@ -597,14 +597,9 @@ func (a *app) applyNotificationRead(st *tabState, ids []string) {
 	}
 	st.dropNotificationSelected(ids)
 	if st.filter == notificationFilterUnread {
-		out := st.items[:0]
-		for _, it := range st.items {
-			if it.Notif != nil && read[it.Notif.ID] {
-				continue
-			}
-			out = append(out, it)
-		}
-		st.items = out
+		// 已读的卡片留在原位（见 notificationPinnedNote）：正在读的那一条不会
+		// 突然消失、把视线顶到别的消息上。下一次刷新或切换筛选重拉时才真正
+		// 从「未读」里移除；总数照实减去，分段条上的计数仍然准确。
 		st.total = max(0, st.total-len(fresh))
 	}
 	if len(fresh) > 0 {
