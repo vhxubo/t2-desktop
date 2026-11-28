@@ -8,38 +8,51 @@ import (
 	"image/png"
 	"log"
 	"runtime"
+	"strings"
 	"sync"
 
 	"golang.org/x/image/font"
-	"golang.org/x/image/font/gofont/goregular"
+	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 )
 
 // 托盘角标：把未读条数画到托盘图标上（macOS 用菜单栏标题，见 syncTrayBadge）。
-// 图标是 32×32 的 PNG，角标压在右下角：红底白字、白描边，深浅两套都从对应的
-// 原图合成。未读为 0、没登录或用户关了角标偏好时直接复用原图。
+// 图标是 32×32 的 PNG，但 Windows 通知区域把它缩到 16×16（高分屏才是 32）。
+// 角标是右下角的正圆，直径刚好包住数字（不盖住左上角主体）；数字用粗体，
+// 一位 14px、两位 12px、99+ 10px，缩到 16px 后仍能看出是数字。未读为 0、
+// 没登录或用户关了角标偏好时复用原图。
 
 var (
-	trayBadgeFaceOnce sync.Once
-	trayBadgeFaceVal  font.Face
-	trayBadgeFaceErr  error
+	trayBadgeFontOnce sync.Once
+	trayBadgeFont     *opentype.Font
+	trayBadgeFontErr  error
+	trayBadgeFacesMu  sync.Mutex
+	trayBadgeFaces    = map[int]font.Face{}
 )
 
-// trayBadgeFace 是画角标数字用的小字号字体。goregular 随 x/image 一起链接，
-// 不用另外放字体文件；Face 不是并发安全的，只在主线程（及无头测试）用。
-func trayBadgeFace() (font.Face, error) {
-	trayBadgeFaceOnce.Do(func() {
-		f, err := opentype.Parse(goregular.TTF)
-		if err != nil {
-			trayBadgeFaceErr = err
-			return
-		}
-		trayBadgeFaceVal, trayBadgeFaceErr = opentype.NewFace(f, &opentype.FaceOptions{
-			Size: 10, DPI: 72, Hinting: font.HintingFull,
-		})
+// trayBadgeFace 按字号缓存粗体 Face。gobold 随 x/image 一起链接，不用另放字体
+// 文件；Face 不是并发安全的，只在主线程（及无头测试）用。
+func trayBadgeFace(size int) (font.Face, error) {
+	trayBadgeFontOnce.Do(func() {
+		trayBadgeFont, trayBadgeFontErr = opentype.Parse(gobold.TTF)
 	})
-	return trayBadgeFaceVal, trayBadgeFaceErr
+	if trayBadgeFontErr != nil {
+		return nil, trayBadgeFontErr
+	}
+	trayBadgeFacesMu.Lock()
+	defer trayBadgeFacesMu.Unlock()
+	if face, ok := trayBadgeFaces[size]; ok {
+		return face, nil
+	}
+	face, err := opentype.NewFace(trayBadgeFont, &opentype.FaceOptions{
+		Size: float64(size), DPI: 72, Hinting: font.HintingFull,
+	})
+	if err != nil {
+		return nil, err
+	}
+	trayBadgeFaces[size] = face
+	return face, nil
 }
 
 // trayBadgeText 是托盘图标角标显示的数值：与标题栏铃铛同源，受「显示未读角标」
@@ -130,6 +143,18 @@ func (d *desktop) syncTrayBadge(dark bool) {
 	d.trayBadge.applied(text, dark)
 }
 
+// trayBadgeFontSize 按位数挑字号：一位最醒目，两位收一档，99+ 再收一档给
+// 加号留位置。最小 10px，再小缩到 16px 托盘就认不出数字。
+func trayBadgeFontSize(digits, suffix string) int {
+	if suffix != "" {
+		return 10
+	}
+	if len([]rune(digits)) >= 2 {
+		return 12
+	}
+	return 14
+}
+
 // trayBadgePNG 在深浅托盘原图上合成未读角标。空文本直接返回原图，调用方据此
 // 把图标复原。渲染失败返回错误，由 syncTrayBadge 记日志并保留上一张图标。
 func trayBadgePNG(dark bool, text string) ([]byte, error) {
@@ -145,37 +170,43 @@ func trayBadgePNG(dark bool, text string) ([]byte, error) {
 	rgba := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 	draw.Draw(rgba, rgba.Bounds(), src, bounds.Min, draw.Src)
 
-	face, err := trayBadgeFace()
+	// 「99+」三个字符塞进 16px 象限会糊成一团，拆成两位数字 + 手绘小加号。
+	digits, suffix := text, ""
+	if strings.HasSuffix(digits, "+") {
+		digits, suffix = strings.TrimSuffix(digits, "+"), "+"
+	}
+	face, err := trayBadgeFace(trayBadgeFontSize(digits, suffix))
 	if err != nil {
 		return nil, err
 	}
-	measure := font.Drawer{Face: face}
-	textW := measure.MeasureString(text).Round()
-	pad := 4
-	w := textW + pad*2
-	h := 14
-	if maxW := bounds.Dx() - 1; w > maxW {
-		w = maxW
-	}
-	x0 := bounds.Dx() - w - 1
-	y0 := bounds.Dy() - h - 1
-	rect := image.Rect(x0, y0, x0+w, y0+h)
 
-	// 白描边压住任务栏的任何底色，中间再填红色。
-	fillRoundRect(rgba, rect, h/2, color.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF})
-	fillRoundRect(rgba, image.Rect(rect.Min.X+1, rect.Min.Y+1, rect.Max.X-1, rect.Max.Y-1), h/2-1,
-		color.RGBA{R: 0xE5, G: 0x48, B: 0x4D, A: 0xFF})
+	white := color.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
+	red := color.RGBA{R: 0xE5, G: 0x48, B: 0x4D, A: 0xFF}
+	// 正圆角标，直径刚好包住数字（32×32 里 22px，比之前的 24px 收一档），
+	// 贴右下角；白描边 + 红底 + 数字都在图标内，左上角留给主体图标。
+	radius := bounds.Dx() * 11 / 32
+	cx, cy := bounds.Max.X-1-radius, bounds.Max.Y-1-radius
+	fillCircle(rgba, cx, cy, radius, white)
+	fillCircle(rgba, cx, cy, radius-1, red)
 
-	metrics := face.Metrics()
-	ascent, descent := metrics.Ascent.Round(), metrics.Descent.Round()
-	baseline := y0 + (h-(ascent+descent))/2 + ascent
-	d := font.Drawer{
-		Dst:  rgba,
-		Src:  image.NewUniform(color.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}),
-		Face: face,
-		Dot:  fixed.P(x0+(w-textW)/2, baseline),
+	// 按字形实际墨迹居中，避免字体上下留白把数字挤到角标边缘。
+	whiteSrc := image.NewUniform(white)
+	drawCentered := func(f font.Face, s string, x, y int) {
+		ink, _ := (&font.Drawer{Face: f}).BoundString(s)
+		d := font.Drawer{
+			Dst:  rgba,
+			Src:  whiteSrc,
+			Face: f,
+			Dot: fixed.Point26_6{
+				X: fixed.I(x) - (ink.Min.X+ink.Max.X)/2,
+				Y: fixed.I(y) - (ink.Min.Y+ink.Max.Y)/2,
+			},
+		}
+		d.DrawString(s)
 	}
-	d.DrawString(text)
+	// 红底收得刚好，99+ 三字一起居中即可；早期小象限里「+」会被抗锯齿吃掉，
+	// 才拆出手绘加号，现在 10px 粗体直接画更清楚。
+	drawCentered(face, digits+suffix, cx, cy)
 
 	var out bytes.Buffer
 	if err := png.Encode(&out, rgba); err != nil {
@@ -184,35 +215,18 @@ func trayBadgePNG(dark bool, text string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// fillRoundRect 用逐像素判定画圆角矩形：托盘只有 32×32，没必要引入矢量库。
-func fillRoundRect(dst *image.RGBA, r image.Rectangle, radius int, c color.Color) {
-	if r.Empty() || radius <= 0 {
-		return
-	}
-	if radius*2 > r.Dx() {
-		radius = r.Dx() / 2
-	}
-	if radius*2 > r.Dy() {
-		radius = r.Dy() / 2
-	}
-	insideX := r.Min.X + radius
-	endX := r.Max.X - radius
-	insideY := r.Min.Y + radius
-	endY := r.Max.Y - radius
+// fillCircle 用逐像素判定画实心圆：托盘只有 32×32，没必要引入矢量库。
+// 边界由调用方保证落在 dst 内。
+func fillCircle(dst *image.RGBA, cx, cy, radius int, c color.Color) {
+	bounds := dst.Bounds()
 	rr := radius * radius
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		cy := y
-		if cy < insideY {
-			cy = insideY
-		} else if cy >= endY {
-			cy = endY - 1
+	for y := cy - radius; y <= cy+radius; y++ {
+		if y < bounds.Min.Y || y >= bounds.Max.Y {
+			continue
 		}
-		for x := r.Min.X; x < r.Max.X; x++ {
-			cx := x
-			if cx < insideX {
-				cx = insideX
-			} else if cx >= endX {
-				cx = endX - 1
+		for x := cx - radius; x <= cx+radius; x++ {
+			if x < bounds.Min.X || x >= bounds.Max.X {
+				continue
 			}
 			dx, dy := x-cx, y-cy
 			if dx*dx+dy*dy <= rr {

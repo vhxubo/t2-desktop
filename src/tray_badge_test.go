@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"image"
 	"image/png"
 	"reflect"
 	"runtime"
@@ -111,6 +112,97 @@ func TestTrayBadgePNG(t *testing.T) {
 	if bytes.Equal(light, dark) {
 		t.Error("深浅两版的角标图相同")
 	}
+}
+
+// 角标是右下角的正圆：红底范围宽高接近、刚好包住数字，四角留空（圆而非方），
+// 又不越出 32×32 图标；白色数字要有足够实心像素，缩到 16px 后还能看出是数字。
+func TestTrayBadgeRoundAndWithinIcon(t *testing.T) {
+	for _, text := range []string{"1", "12", "99+"} {
+		iconPNG, err := trayBadgePNG(false, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(iconPNG))
+		if err != nil {
+			t.Fatal(err)
+		}
+		red, white, corners := 0, 0, 0
+		minX, minY, maxX, maxY := 32, 32, -1, -1
+		for y := 0; y < 32; y++ {
+			for x := 0; x < 32; x++ {
+				r, g, b, a := pixel8(img, x, y)
+				if a < 200 {
+					continue
+				}
+				if r > 200 && g < 120 && b < 120 {
+					red++
+					if x < minX {
+						minX = x
+					}
+					if y < minY {
+						minY = y
+					}
+					if x > maxX {
+						maxX = x
+					}
+					if y > maxY {
+						maxY = y
+					}
+				}
+				if r > 240 && g > 240 && b > 240 {
+					white++
+				}
+			}
+		}
+		// 圆心在 (20,20)、半径 10：外接框四角不该是红色。
+		for _, p := range [][2]int{{10, 10}, {30, 10}, {10, 30}, {30, 30}} {
+			r, g, b, a := pixel8(img, p[0], p[1])
+			if a >= 200 && r > 200 && g < 120 && b < 120 {
+				corners++
+			}
+		}
+		w, h := maxX-minX+1, maxY-minY+1
+		if minX < 0 || minY < 0 || maxX > 31 || maxY > 31 {
+			t.Errorf("角标 %q 越出图标：范围 (%d,%d)-(%d,%d)", text, minX, minY, maxX, maxY)
+		}
+		if corners != 0 {
+			t.Errorf("角标 %q 外接框有 %d 个红角，不像正圆", text, corners)
+		}
+		if w < 18 || h < 18 || w-h > 2 || h-w > 2 {
+			t.Errorf("角标 %q 的红底 %dx%d，期望约 20×20 的正圆、刚好包住数字", text, w, h)
+		}
+		if red < 240 {
+			t.Errorf("角标 %q 的红底只有 %d 像素", text, red)
+		}
+		if white < 20 {
+			t.Errorf("角标 %q 的数字只有 %d 个实心像素，缩到 16px 后会看不清", text, white)
+		}
+	}
+}
+
+// 数字尽量大、最小 10px：一位 14、两位 12、99+ 压到 10 给加号留位。
+func TestTrayBadgeFontSizeFloor(t *testing.T) {
+	cases := []struct {
+		digits, suffix string
+		want           int
+	}{
+		{"1", "", 14},
+		{"9", "", 14},
+		{"12", "", 12},
+		{"99", "", 12},
+		{"99", "+", 10},
+	}
+	for _, tc := range cases {
+		got := trayBadgeFontSize(tc.digits, tc.suffix)
+		if got != tc.want || got < 10 {
+			t.Errorf("字号(%q,%q) = %d，期望 %d 且不低于 10", tc.digits, tc.suffix, got, tc.want)
+		}
+	}
+}
+
+func pixel8(img image.Image, x, y int) (r, g, b, a uint8) {
+	r16, g16, b16, a16 := img.At(x, y).RGBA()
+	return uint8(r16 >> 8), uint8(g16 >> 8), uint8(b16 >> 8), uint8(a16 >> 8)
 }
 
 // 状态没变就不碰原生托盘；未读数、角标偏好、外观任一变化都要重画。
