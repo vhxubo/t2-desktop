@@ -258,7 +258,7 @@ func (a *app) userCardTitleBar(c *ui.Context) {
 func (a *app) userCardHeader(c *ui.Context, cs *userCardState) {
 	u := cs.user
 	ui.Row(c).FillWidth().Padding(12, 16).Gap(14).AlignItems(ui.Center).Children(func() {
-		a.avatarWithPro(c, cs.username, a.avatarBitmap(u.Avatar), userCardAvatar, u.IsPro)
+		a.avatarWithProPreview(c, cs.username, u.Avatar, a.avatarBitmap(u.Avatar), userCardAvatar, u.IsPro)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				display.Text(c, cs.title(), display.TextProps{Strong: true, FontSize: 16, Rows: 1})

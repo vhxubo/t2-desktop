@@ -156,6 +156,9 @@ type app struct {
 	// saveImagePathHook 是「另存为」系统对话框的测试替身：headless 里没有原生
 	// 对话框，测试把它换成直接返回一个路径。为 nil 时走 mygo.Dialog.Save。
 	saveImagePathHook func(raw string) (string, error)
+	// downloadAvatarPathHook 是头像一键下载的测试替身：headless 里不碰真实
+	// 下载目录，测试直接给出目标文件全路径。为 nil 时写到系统下载目录。
+	downloadAvatarPathHook func(name string) (string, error)
 
 	// 设置窗口里的代理草稿。保存前只改这些字段，不影响正在使用的 transport；
 	// 点「保存」才写入 proxy.json 并立即切换。保存结果见 toasts.go 的 toast。

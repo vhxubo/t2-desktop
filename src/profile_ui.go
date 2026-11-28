@@ -431,6 +431,8 @@ func (a *app) profileWindowView(c *ui.Context) {
 		})
 	})
 	a.ensureProfileLoaded()
+	// 头像点开时可能还在加载，到位后由这里补开预览窗口（见 viewerTick）。
+	a.viewerTick()
 	// 缺权限时也摆出同一个全局授权弹窗：从本窗口发起的请求失败后，用户就
 	// 在这个窗口里看到原因与「前往授权」。
 	a.authDialogFor(c, toastProfile)
@@ -477,7 +479,7 @@ func (a *app) profileHeader(c *ui.Context, ps *profileState) {
 	ui.Row(c).FillWidth().Padding(14, 16).Gap(14).AlignItems(ui.Center).Children(func() {
 		// 头像与列表、评论、「我的」窗口同一套：有缓存位图就用它，没有时按用户名
 		// 画同一个图案，各页面看到的是同一张。
-		a.avatarWithPro(c, seed, a.avatarBitmap(avatar), 48, u.IsPro)
+		a.avatarWithProPreview(c, seed, avatar, a.avatarBitmap(avatar), 48, u.IsPro)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 			// 昵称、等级与佩戴徽章同处一行，按这一行的 Gap 留白。等级紧跟
 			// 昵称，和用户资料卡的资料头是同一个位置；概览里的等级统计块

@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	lobeoverlay "github.com/lobehub/lobe-mygo/pkg/overlay"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 )
@@ -58,20 +59,23 @@ const (
 
 // 预览窗口里给人看与给测试找的文案。
 const (
-	imageViewerHint     = "滚轮缩放 · 拖动平移 · 左右方向键翻页 · 右键另存为 · Esc 关闭"
-	imageViewerPrev     = "上一张"
-	imageViewerNext     = "下一张"
-	imageViewerZoomIn   = "放大"
-	imageViewerZoomOut  = "缩小"
-	imageViewerActual   = "实际大小"
-	imageViewerSave     = "另存为"
-	imageViewerPlay     = "播放"
-	imageViewerOpen     = "在浏览器中播放"
-	imageViewerMinimize = "最小化"
-	imageViewerClose    = "关闭预览"
-	imageViewerLabel    = "媒体预览"
-	imageViewerSaving   = "正在保存…"
-	imageViewerEmpty    = "图片还没加载好"
+	imageViewerHint = "滚轮缩放 · 拖动平移 · 左右方向键翻页 · 右键另存为 · Esc 关闭"
+	// 头像预览只有下载一种保存方式，底栏提示也跟着换词。
+	imageViewerAvatarHint = "滚轮缩放 · 拖动平移 · 左右方向键翻页 · 右键下载 · Esc 关闭"
+	imageViewerPrev       = "上一张"
+	imageViewerNext       = "下一张"
+	imageViewerZoomIn     = "放大"
+	imageViewerZoomOut    = "缩小"
+	imageViewerActual     = "实际大小"
+	imageViewerSave       = "另存为"
+	imageViewerDownload   = "下载"
+	imageViewerPlay       = "播放"
+	imageViewerOpen       = "在浏览器中播放"
+	imageViewerMinimize   = "最小化"
+	imageViewerClose      = "关闭预览"
+	imageViewerLabel      = "媒体预览"
+	imageViewerSaving     = "正在保存…"
+	imageViewerEmpty      = "图片还没加载好"
 	// imageViewerVideoHint 是视频那一项的底栏说明：正文与预览里都不内嵌
 	// 播放器，播放交给系统浏览器（见 playVideo）。
 	imageViewerVideoHint = "回车或点「播放」，在浏览器里打开这个视频"
@@ -92,6 +96,10 @@ var nowTime = time.Now
 // 正文的一段、附言、某条评论各是一组，组内翻页，组间互不影响。
 type imageViewerGroup struct {
 	Items []articlePicture
+	// AvatarName 非空表示这一组是从资料头点开的头像：工具条多一个「下载」
+	// 按钮，一键存进系统下载目录，文件名带上这位用户的名字。普通配图组为空，
+	// 只有原来的「另存为」。
+	AvatarName string
 }
 
 // mixed 报告这组里有没有视频：只有视频与图片混在一起时才用「项」计数，
@@ -650,22 +658,26 @@ func (a *app) viewerKeyLayer(c *ui.Context, v *imageViewer, fit float32) {
 	keys.OnShortcut(0, ui.KeyEnter, play)
 	keys.OnShortcut(0, ui.KeySpace, play)
 	keys.OnShortcut(ui.Cmd, ui.KeyS, func() {
-		// 另存为只对图片有意义：视频地址存下来只是一个网页。
+		// 保存只对图片有意义：视频地址存下来只是一个网页。
 		if p, ok := v.current(); ok && p.Kind == mediaImage {
-			a.saveImage(p.URL)
+			a.viewerSaveAction(p)
 		}
 	})
 	keys.Bind(&v.keys)
 }
 
-// imageViewerMenu 是媒体上的右键菜单：图片给「另存为」「实际大小」「关闭
-// 预览」，视频给「在浏览器中播放」与「关闭预览」。一张藏在光标位置的定位块
-// 负责弹出 Lobe 菜单。Ctrl+S 由 viewerKeyLayer 单独绑定，这里的 Hotkey 只
-// 负责在菜单里显示。
+// imageViewerMenu 是媒体上的右键菜单：普通配图给「另存为」，资料头头像给
+// 「下载」，后面都是「实际大小」「关闭预览」；视频给「在浏览器中播放」与
+// 「关闭预览」。一张藏在光标位置的定位块负责弹出 Lobe 菜单。Ctrl+S 由
+// viewerKeyLayer 单独绑定，这里的 Hotkey 只负责在菜单里显示。
 func (a *app) imageViewerMenu(c *ui.Context, v *imageViewer, p articlePicture) {
 	at := ui.Box(c).Absolute().Left(v.menuAt.X).Top(v.menuAt.Y).Size(1, 1)
+	saveLabel := imageViewerSave
+	if v.group.AvatarName != "" {
+		saveLabel = imageViewerDownload
+	}
 	items := []lobeoverlay.MenuItem{
-		{Key: "save", Label: imageViewerSave, Hotkey: "mod+s"},
+		{Key: "save", Label: saveLabel, Hotkey: "mod+s"},
 		{Divider: true},
 		{Key: "actual", Label: imageViewerActual},
 		{Key: "close", Label: imageViewerClose},
@@ -679,7 +691,7 @@ func (a *app) imageViewerMenu(c *ui.Context, v *imageViewer, p articlePicture) {
 	}
 	switch lobeoverlay.ContextMenu(c, at, lobeoverlay.DropdownMenuProps{Items: items}) {
 	case "save":
-		a.saveImage(p.URL)
+		a.viewerSaveAction(p)
 	case "actual":
 		v.zoom = 0
 	case "play":
@@ -816,11 +828,21 @@ func (a *app) imageViewerToolbar(c *ui.Context, v *imageViewer, p articlePicture
 			a.viewerButton(c, actualSizeIcon, imageViewerActual, "还原成完整显示（0 键）", false, func() {
 				v.zoom = 0
 			})
-			a.viewerButton(c, saveImageIcon, imageViewerSave, "把这张图另存为文件", saving, func() {
-				if cur, ok := v.current(); ok {
-					a.saveImage(cur.URL)
-				}
-			})
+			// 头像预览只留一个下载按钮：一键存进系统下载目录，不再并列
+			// 「另存为」。普通配图仍是原来的另存为，可以自选路径。
+			if v.group.AvatarName != "" {
+				a.viewerButton(c, lucide.Download(), imageViewerDownload, "下载头像到默认文件夹", saving, func() {
+					if cur, ok := v.current(); ok {
+						a.viewerSaveAction(cur)
+					}
+				})
+			} else {
+				a.viewerButton(c, saveImageIcon, imageViewerSave, "把这张图另存为文件", saving, func() {
+					if cur, ok := v.current(); ok {
+						a.viewerSaveAction(cur)
+					}
+				})
+			}
 		}
 		ui.Box(c).Width(1).Height(18).Background(t.Border).Shrink(0)
 		a.viewerWindowButton(c, minimizeIcon, imageViewerMinimize, "把预览窗口最小化", a.minimizeViewerWindow)
@@ -1026,6 +1048,9 @@ func (a *app) imageViewerFooter(c *ui.Context, v *imageViewer, lay viewerLayout)
 		}
 		ui.Spacer(c).Grow(1)
 		hint := imageViewerHint
+		if v.group.AvatarName != "" {
+			hint = imageViewerAvatarHint
+		}
 		if p, ok := v.current(); ok && p.Kind == mediaVideo {
 			hint = imageViewerVideoHint
 		}
@@ -1277,6 +1302,132 @@ func (a *app) viewerSaved(path string, err error) {
 		text = "另存为失败：" + friendlyError(err)
 	case path != "":
 		text = "已另存为 " + filepath.Base(path)
+	default:
+		if v != nil {
+			v.savingMu.Lock()
+			v.saving = ""
+			v.savingMu.Unlock()
+		}
+		a.redrawViewerWindow()
+		return
+	}
+	if v != nil {
+		v.savingMu.Lock()
+		v.saving = ""
+		v.savedNote = text
+		v.noteAt = nowTime()
+		v.savingMu.Unlock()
+	}
+	a.toast(toastViewer, text)
+	a.scheduleViewerNoteExpiry()
+	a.redrawViewerWindow()
+}
+
+/* ------------------------------------------------------------------
+   头像下载
+--------------------------------------------------------------- */
+
+// viewerSaveAction 是工具条、右键菜单与 Ctrl+S 共用的保存动作：头像组走一键
+// 下载，其它配图走原来的另存为。这样三处入口的行为始终一致。
+func (a *app) viewerSaveAction(p articlePicture) {
+	if v := a.viewer; v != nil && v.group.AvatarName != "" {
+		a.downloadAvatarImage(p.URL, v.group.AvatarName)
+		return
+	}
+	a.saveImage(p.URL)
+}
+
+// downloadAvatarImage 把资料头点开的头像一键存进系统下载目录。和「另存为」
+// 共用 v.saving 的在途状态与底部说明位，但不弹选路径对话框：文件名由用户
+// 名字给出，默认落到下载目录。整个过程在后台，结果用 toast 报告。
+func (a *app) downloadAvatarImage(raw, name string) {
+	v := a.viewer
+	raw = strings.TrimSpace(raw)
+	if v == nil || raw == "" {
+		return
+	}
+	if _, err := parseImageURL(raw); err != nil {
+		a.toast(toastViewer, "这张头像的地址不能下载："+err.Error())
+		return
+	}
+	v.savingMu.Lock()
+	busy := v.saving != ""
+	if !busy {
+		v.saving = raw
+		v.savedNote = ""
+	}
+	v.savingMu.Unlock()
+	if busy {
+		return
+	}
+	done := make(chan struct{})
+	v.savingDone = done
+	a.redrawViewerWindow()
+	go func() {
+		path, err := a.downloadAvatarTo(raw, name)
+		a.publish(func() {
+			a.viewerDownloaded(path, err)
+			close(done)
+		})
+	}()
+}
+
+// downloadAvatarTo 是头像下载的后台部分：先定好下载目录里的文件名，再取
+// 原始字节写进去。头像在长期缓存里时直接复用缓存，不再发一次请求。
+func (a *app) downloadAvatarTo(raw, name string) (string, error) {
+	var path string
+	var err error
+	if a.downloadAvatarPathHook != nil {
+		path, err = a.downloadAvatarPathHook(name)
+	} else {
+		var dir string
+		dir, err = mygo.App.Path(mygo.PathDownloads)
+		if err == nil {
+			if dir == "" {
+				err = fmt.Errorf("找不到系统下载目录")
+			} else {
+				path = filepath.Join(dir, avatarDownloadFileName(name, raw))
+			}
+		}
+	}
+	if err != nil || path == "" {
+		return "", err
+	}
+	data, err := a.imageBytesForSave(raw)
+	if err != nil {
+		return "", err
+	}
+	if err := writeImageFile(path, data); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// avatarDownloadFileName 用「用户名 + 的头像」当默认文件名；名字里不能进
+// 文件名的字符换成下划线，空白名字退回「头像」。扩展名跟着图片地址走。
+func avatarDownloadFileName(name, raw string) string {
+	ext := imageSaveExtension(raw)
+	name = strings.TrimSpace(name)
+	if name == "" || name == "头像" {
+		return "头像" + ext
+	}
+	name = strings.NewReplacer(
+		"/", "_", `\`, "_", ":", "_", "*", "_", "?", "_",
+		`"`, "_", "<", "_", ">", "_", "|", "_",
+	).Replace(name)
+	return name + "的头像" + ext
+}
+
+// viewerDownloaded 报告一次头像下载的结果：成功与失败都用 toast，并在窗口
+// 底部留一句说明。路径为空表示没有真正写文件，只清掉在途状态。
+func (a *app) viewerDownloaded(path string, err error) {
+	v := a.viewer
+	text := ""
+	switch {
+	case err != nil:
+		text = "下载头像失败：" + friendlyError(err)
+	case path != "":
+		text = "已下载 " + filepath.Base(path)
 	default:
 		if v != nil {
 			v.savingMu.Lock()

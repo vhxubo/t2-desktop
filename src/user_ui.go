@@ -227,6 +227,37 @@ func (a *app) avatarBitmap(raw string) *ui.Bitmap {
 	return a.images.bitmap(raw)
 }
 
+// avatarWithProPreview 画资料头的大头像，并在真有头像地址时接上「查看大图」。
+// 生成的图案没有原图可看，就不挂点击；Pro 图标和头像共用同一个点击区。
+// 图还没加载完时先记下这次点击，由来源窗口下一帧的 viewerTick 补开预览。
+func (a *app) avatarWithProPreview(c *ui.Context, name, raw string, bmp *ui.Bitmap, size float32, pro bool) ui.Element {
+	el := a.avatarWithPro(c, name, bmp, size, pro)
+	url := normalizeAvatarURL(raw)
+	if url == "" || !el.Valid() {
+		return el
+	}
+	alt := "头像"
+	if name != "" {
+		alt = name + "的头像"
+	}
+	downloadName := strings.TrimSpace(name)
+	if downloadName == "" {
+		downloadName = "头像"
+	}
+	el.Cursor(ui.CursorPointer).OnClick(func() {
+		group := imageViewerGroup{
+			Items:      []articlePicture{{URL: url, Alt: alt}},
+			AvatarName: downloadName,
+		}
+		if bmp != nil {
+			a.openImage(group, url)
+			return
+		}
+		a.wantImage(group, url)
+	})
+	return el
+}
+
 // prefetchAvatars 为头像地址启动一次后台下载。头像属于长期缓存：换头像要
 // 花金币、内容几乎不变，下载一次就长期留在本机，不参与定期清理。同一个
 // 地址只下一次：无论成功、失败还是仍在下载都记在缓存里，失败后不再重试，
