@@ -24,6 +24,15 @@ import (
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
+// postLocateState 记着刚发表成功、等待重新获取后定位并保底的评论：id 是目标，
+// item 是本地副本（服务端还没同步时补回），total 是发表后的评论数。
+type postLocateState struct {
+	id     string
+	item   replyItem
+	total  int
+	queued bool // 发表时有在途请求，重拉被挡回，等它落地再拉
+}
+
 // detailState is per-post UI state. Background work only publishes results
 // through app.publish; no element or context is ever retained here.
 // host 指向承载这篇帖子的详情窗口（老的内联路径为 nil）；dead 在窗口关闭、
@@ -124,6 +133,11 @@ type detailState struct {
 	focusPending bool
 	focusTries   int
 	focusMiss    bool
+	// postLocate 是刚发表成功、正在等待重新获取后重新定位的评论。发表后评论
+	// 先本地插入立即显示，再重拉第一页拿服务端的权威楼层 / 父评论信息；重拉
+	// 回来若服务端还没同步这条，用 item 补回并沿用 total，视口仍停在它上面。
+	// 与 focusID 分开，免得正文顶部误显示「来自评论定位」。id 为空表示无待办。
+	postLocate postLocateState
 
 	// notifID / notifCommentID 是「从通知点进来」的那条消息与它指向的评论。
 	// 消息不在点开时就标为已读：等 notifCommentID 这层楼真正进入评论区可视区
@@ -754,7 +768,30 @@ func (a *app) loadRepliesFor(d *detailState, page int) {
 				return
 			}
 			d.replyLoading = false
+			// 发表时若已有在途拉取，重拉被挡回并排在 postLocate.queued。这次
+			// 结果落地后（成功或失败）再发一次真正的重拉；postLocate 留给那次
+			// 消费，别在这里清掉。
+			wasQueued := d.postLocate.queued
+			if wasQueued {
+				d.postLocate.queued = false
+				defer func() {
+					if !a.detailLive(d) {
+						return
+					}
+					if d.replyLoading {
+						// 这次回调里又发起了定位续拉，继续排队等它落地。
+						d.postLocate.queued = true
+						return
+					}
+					a.refreshRepliesFor(d)
+				}()
+			}
 			if err != nil {
+				// 重拉失败：本地那条仍在列表里、视口也在它上面，清掉待定位，
+				// 免得下次手动刷新把视口强行拽回去。排队场景留给 defer 重拉。
+				if !wasQueued {
+					d.postLocate = postLocateState{}
+				}
 				// 缺权限时不只把错误画在页面上：全局授权弹窗会带用户去补权限，
 				// 回调成功后重发这一页。
 				a.handleAuthError(err)
@@ -773,6 +810,14 @@ func (a *app) loadRepliesFor(d *detailState, page int) {
 			d.replyMoreErr = ""
 			d.replyBlocked = res.Blocked
 			rows := flattenReplies(res)
+			// 刚发表评论后重拉：服务端可能还没同步这条，记下本地副本与发表
+			// 后的总数，整页替换时补回并沿用，避免刚发的评论被冲掉。
+			loc := d.postLocate
+			keptLocal := false
+			if page == 1 && loc.id != "" && replyIndexByID(rows, loc.id) < 0 {
+				rows, _ = insertReply(rows, loc.item, loc.item.ParentID, d.flat)
+				keptLocal = true
+			}
 			if page == 1 {
 				d.replyList = rows
 				d.rebuildDisplay()
@@ -811,7 +856,13 @@ func (a *app) loadRepliesFor(d *detailState, page int) {
 				d.replyNoMore = added == 0
 				d.rebuildDisplay()
 			}
+			// 本地补回的评论服务端还没算进 total，沿用发表后的计数，别让
+			// 刚发的这条把数字倒退回去；服务端已带回就用服务端的权威值。
+			// 取较大者，兼顾服务端这期间又新增了别人的评论。
 			d.replyTotal = res.Total
+			if keptLocal && d.replyTotal < loc.total {
+				d.replyTotal = loc.total
+			}
 			d.replyTotalPages = res.TotalPages
 			d.replyPage = page
 			d.replyLoaded = true
@@ -840,6 +891,16 @@ func (a *app) loadRepliesFor(d *detailState, page int) {
 				}
 			}
 			if page == 1 {
+				if loc.id != "" && !wasQueued {
+					// 重拉后把视口放回自己刚发的评论；找不到（被过滤 / 折叠
+					// 隐藏）就作罢，不打断用户当前的视角。这次重拉已完成，
+					// 清掉待办，后面手动刷新不再强行定位。排队时这次只是旧的
+					// 在途结果，真正的重拉由上面的 defer 发起，留给那次消费。
+					if at := replyIndexByID(d.display, loc.id); at >= 0 {
+						d.list.ScrollTo(at, ui.End)
+					}
+					d.postLocate = postLocateState{}
+				}
 				// 只缓存第一页评论；续拉的页不写回，避免缓存无限增长。
 				a.saveCachedDetail(d)
 			}
@@ -864,8 +925,11 @@ func (a *app) refreshTopic() {
 
 // refreshReplies 是评论区「刷新」：只重拉第一页评论，正文不动。续拉也从
 // 第 1 页重新开始；旧评论在请求回来之前保持显示，不会先清空。
-func (a *app) refreshReplies() {
-	d := a.detail
+func (a *app) refreshReplies() { a.refreshRepliesFor(a.detail) }
+
+// refreshRepliesFor 是 refreshReplies 的指定详情版本：多详情窗口时只刷新
+// 传入的那篇，避免用 a.detail 刷错帖子。
+func (a *app) refreshRepliesFor(d *detailState) {
 	if d == nil {
 		return
 	}
@@ -877,7 +941,7 @@ func (a *app) refreshReplies() {
 	if d.replyLoading || !a.autoLoad {
 		return
 	}
-	a.loadReplies(1)
+	a.loadRepliesFor(d, 1)
 }
 
 // /v1/emojis changes very rarely: one request per app run is enough, as the
@@ -3735,6 +3799,18 @@ func (a *app) submitReply() {
 			}
 			d.replyTotal++
 			a.prefetchAvatars(created.Avatar)
+			// 发表后重新获取回复：本地那条先顶上（上面已插入并滚到它），
+			// 再由第一页拉回服务端的权威数据（楼层、父子、@ 等以服务端为准）。
+			// 重拉完成前若服务端还没同步这条，loadRepliesFor 会用 item 补回，
+			// 并把视口放回它上面；id 为空时 autoLoad 关闭的测试不发请求。
+			d.postLocate = postLocateState{id: created.ID, item: created, total: d.replyTotal}
+			if d.replyLoading {
+				// 已有在途拉取（翻页 / 刷新）：loadReplies 会拒绝并发请求，
+				// 排队等它落地后补拉，否则这次发表就拿不到服务端数据。
+				d.postLocate.queued = true
+			} else {
+				a.refreshRepliesFor(d)
+			}
 			if a.onReplyPosted != nil {
 				a.onReplyPosted(created, nil)
 			}
