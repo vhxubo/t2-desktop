@@ -108,6 +108,15 @@ type app struct {
 	netLogUnwatch    func()
 	netLogRedrawMu   sync.Mutex
 	netLogLastRedraw time.Time
+	// 响应体查看器（见 netlog_json.go）：切好的行按条目 ID 与正文长度缓存，
+	// 搜索词、当前命中与列表滚动位置只在当前条目里有效，换条目即归零。
+	netLogBodyCache     *netLogBodyView
+	netLogBodyCacheID   int
+	netLogBodyCacheLen  int
+	netLogBodyQuery     string
+	netLogBodyLastQuery string
+	netLogBodySel       int
+	netLogBodyList      ui.ListState
 	// 网络状态弹窗（见 netstatus.go / netstatus_ui.go）：请求失败确认离线后，
 	// 状态机通知本窗口把 offlineDialogOpen 置位，由 dialogs 画出来；点「重新
 	// 连接」走 retryNetwork 后台探测。netStatusUnwatch 是反注册函数。只在
@@ -313,9 +322,6 @@ type app struct {
 	// 追更内容），给侧边栏对应浏览页挂红点。与 unread 同一次请求拿到，
 	// 只在主线程读写，见 section_unread.go。
 	sectionUnread notificationUnreadCounts
-	// notifThread 缓存回复类消息「原评论」的补拉结果（帖子 + 评论 id → 原文），
-	// 见 notification_context.go。只在 UI 线程读写，网络结果经 publish 回来。
-	notifThread *notificationThreadCache
 	// notifWin 是通知窗口：通知独立成一个 mygo 窗口，不再是主窗口里的页面
 	// 或弹窗。入口见 showNotifications；只在主线程读写。
 	notifWin *mygo.Window

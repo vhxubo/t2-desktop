@@ -61,6 +61,9 @@ type userTagSpec struct {
 	Badges   []badgeInfo
 	// Pro 为 true 时在头像右下角叠加官网同款 Pro 图标，替代过去的「PRO」文字。
 	Pro bool
+	// NoAvatar 省掉头像，只画昵称、徽章与点击区。头像已经单独画在行首时
+	// （通知列表就是这样）用它；Pro 图标归那枚独立头像，这里不再画第二遍。
+	NoAvatar bool
 	// Click 覆盖点击行为。默认点开这个用户的资料卡（见 user_card.go）；
 	// 标题栏的账号区传自己的动作，点它打开「我的」而不是资料卡。
 	Click func()
@@ -114,7 +117,9 @@ func (a *app) userTag(c *ui.Context, u userTagSpec) ui.Element {
 				Shadow(0, 2, 4, 0, tk.Shadow.Alpha(alpha2))
 		}
 		identity.Children(func() {
-			a.avatarWithPro(c, u.Name, a.avatarBitmap(u.Avatar), avatar, u.Pro)
+			if !u.NoAvatar {
+				a.avatarWithPro(c, u.Name, a.avatarBitmap(u.Avatar), avatar, u.Pro)
+			}
 			label := u.Label
 			if label == "" {
 				label = u.Name

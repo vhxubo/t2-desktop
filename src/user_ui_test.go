@@ -75,7 +75,7 @@ func TestDetailAuthorAvatarFollowsNameSize(t *testing.T) {
 	}
 }
 
-// 通知行的操作者头像画在「@昵称 …」前，原来的整句文案保持不变。
+// 通知行的操作者头像画在行首，昵称后面只跟动作，不再重复一张小头像。
 func TestNotificationRowShowsActorAvatar(t *testing.T) {
 	a := newApp(t.TempDir())
 	if err := a.auth.storeToken(tokenData{AccessToken: "tok", TokenType: "Bearer"}); err != nil {
@@ -91,13 +91,13 @@ func TestNotificationRowShowsActorAvatar(t *testing.T) {
 	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
 	tt.Frame()
 
-	// 通知卡片本身是按钮，头像在无障碍树里并入按钮文案；Find 取先出现的
-	// 头像标签，刚好能核对头像尺寸。
+	// 行首头像是一枚独立的图片节点，名字就是操作者昵称；Find 取先出现的
+	// 那一处，正好用来核对行首头像的尺寸。
 	avatar, ok := tt.Find("dannyng")
 	if !ok {
 		t.Fatalf("通知操作者没有头像：%q", tt.Texts())
 	}
-	if got, want := avatar.W, userAvatarSize(13); got != want {
+	if got, want := avatar.W, notifAvatarSize; got != want {
 		t.Errorf("通知操作者头像宽 %.1f，期望 %.1f", got, want)
 	}
 	if !tt.HasText("@dannyng") || !tt.HasText("提到了你") {
@@ -291,8 +291,8 @@ func countGoldPixels(img *image.RGBA, r ui.Rect) int {
 	return n
 }
 
-// 通知里的聚合表态也把点名的用户画上头像：计数与 @昵称文案保持原样，
-// 头像跟着 11px 的名单字号走。
+// 通知里的聚合表态只给行首一枚表情头像，点名的名单是纯文本：同一条消息里
+// 出现六七个小头像会把「几个表情、都有谁」这句短话挤散。
 func TestNotificationReactionNamesGetAvatars(t *testing.T) {
 	a := newApp(t.TempDir())
 	if err := a.auth.storeToken(tokenData{AccessToken: "tok", TokenType: "Bearer"}); err != nil {
@@ -312,13 +312,14 @@ func TestNotificationReactionNamesGetAvatars(t *testing.T) {
 	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
 	tt.Frame()
 
+	// 行首是表情方块（没有操作者时的头像位），名单里不再各配一张小头像：
+	// 头像节点以昵称命名，这里应当一个都找不到。
+	if _, ok := tt.Find("👍"); !ok {
+		t.Fatalf("表态行首没有表情头像：%q", tt.Texts())
+	}
 	for _, name := range []string{"alice", "bob"} {
-		avatar, ok := tt.Find(name)
-		if !ok {
-			t.Fatalf("表态名单里的 %q 没有头像：%q", name, tt.Texts())
-		}
-		if got, want := avatar.W, userAvatarSize(11); got != want {
-			t.Errorf("%q 的头像宽 %.1f，期望 %.1f", name, got, want)
+		if _, ok := tt.Find(name); ok {
+			t.Errorf("表态名单里的 %q 不该再单独画头像：%q", name, tt.Texts())
 		}
 	}
 	if !tt.HasText("👍 3") || !tt.HasText("@alice") || !tt.HasText("@bob") {

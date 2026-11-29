@@ -50,6 +50,9 @@ const (
 	notificationFilterMention
 	notificationFilterReaction
 	notificationFilterReward
+	// notificationFilterSystem 收系统消息：接口的 type=system。它排在最后，
+	// 前面的序号不变——筛选值会写进列表请求，也会被测试直接断言。
+	notificationFilterSystem
 )
 
 type notificationFilterOption struct {
@@ -68,6 +71,7 @@ var notificationFilters = []notificationFilterOption{
 	{Label: "提及", Type: "mention", Hint: "只看提及消息", EmptyTitle: "没有提及消息", EmptyHint: "这个分类暂时没有消息，切到「全部」看看其它消息。"},
 	{Label: "表态", Type: "reaction", Hint: "只看表态消息", EmptyTitle: "没有表态消息", EmptyHint: "这个分类暂时没有消息，切到「全部」看看其它消息。"},
 	{Label: "打赏", Type: "get_reward", Hint: "只看打赏消息", EmptyTitle: "没有打赏消息", EmptyHint: "这个分类暂时没有消息，切到「全部」看看其它消息。"},
+	{Label: "系统", Type: "system", Hint: "只看系统消息", EmptyTitle: "没有系统消息", EmptyHint: "这个分类暂时没有消息，切到「全部」看看其它消息。"},
 }
 
 func notificationFilterAt(i int) notificationFilterOption {
@@ -346,11 +350,6 @@ type notificationView struct {
 	CanReply     bool
 	ReplyShortID string
 	ReplyTarget  replyTarget
-	// ThreadShortID / ThreadCommentID 定位「这条消息说的是哪条评论」，用来补拉
-	// 被回复的原评论；HasParentComment 表示它回的是别人的评论而不是帖子本身。
-	ThreadShortID    string
-	ThreadCommentID  string
-	HasParentComment bool
 	// Reaction 是表态消息合并后的视图：表情合到一行、点名的人去重后只写一次。
 	// 非表态消息是零值（Groups 为空）。
 	Reaction notificationReactionOverview
@@ -461,7 +460,6 @@ func notificationViewOf(n *notification) notificationView {
 	v.Detail, v.DetailTone = notificationDetail(kind, payload)
 	v.Meta = notificationMeta(kind, payload)
 	v.ReplyShortID, v.ReplyTarget, v.CanReply = notificationQuickReplyTarget(n, payload, kind)
-	v.ThreadShortID, v.ThreadCommentID, v.HasParentComment = notificationThreadRef(n, payload, kind)
 	if kind == "reaction" {
 		v.Reaction = notificationReactionOverviewOf(payload)
 	}
@@ -756,33 +754,8 @@ func notificationQuickReplyTarget(n *notification, p object, kind string) (strin
 	return quickReplyToComment(shortID, commentID, replyLevel, p)
 }
 
-// notificationThreadRef 给出「这条消息说的是哪条评论」，界面据此补拉被回复的
-// 原评论（见 notification_context.go）。只有回复 / 回复并提及 / 提及这三类评论
-// 消息才可能有原评论：commentLevel 为 0 表示说的是帖子本身（回复了你的帖子、
-// 在帖子里提到了你），没有可引用的评论，也不必为它多发一次请求。
-func notificationThreadRef(n *notification, p object, kind string) (shortID, commentID string, hasParent bool) {
-	switch kind {
-	case "reply", "reply_mention", "mention":
-	default:
-		return "", "", false
-	}
-	commentID = p.str("commentId")
-	if commentID == "" || !p.has("commentLevel") || p.num("commentLevel") <= 0 {
-		return "", "", false
-	}
-	shortID = p.str("postShortId")
-	if shortID == "" {
-		if it, ok := parseInAppTopicLink(normalizeSiteHref(p.str("path", "articleLink"))); ok {
-			shortID = it.ShortID
-		}
-	}
-	if shortID == "" {
-		return "", "", false
-	}
-	return shortID, commentID, true
-}
-
-// quickReplyToComment 组装「回复某条评论」的 target。level 是提交时的写层级// （从 0 起），0 表示未知、交给服务端推断。三级评论必须有挂载点，缺父评论
+// quickReplyToComment 组装「回复某条评论」的 target。level 是提交时的写层级
+// （从 0 起），0 表示未知、交给服务端推断。三级评论必须有挂载点，缺父评论
 // 时返回 false。
 //
 // 实测线上 payload 给的字段是 replyParentId（三级回复并提及时也照给），

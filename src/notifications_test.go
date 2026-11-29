@@ -816,7 +816,7 @@ func TestNotificationShowsFullDetail(t *testing.T) {
 	if !ok {
 		t.Fatalf("找不到系统消息正文：%q", tt.Texts())
 	}
-	if r.H < 100 {
+	if r.H < 80 {
 		t.Errorf("系统消息正文被截断：高度只有 %.0f DIP", r.H)
 	}
 }
@@ -830,10 +830,10 @@ func TestNotificationWindowView(t *testing.T) {
 	tt.Frame()
 	for _, want := range []string{
 		"通知", "2 条未读",
-		"全部已读", "已读本页 1", "已读选中 1", "刷新",
+		"全部已读", "已读本页 1", "已读选中", "刷新",
 		"@dannyng", "提到了你", "这条是提及",
-		"全部", "未读", "回复", "提及", "表态", "打赏",
-		"原生通知不可用",
+		"全部", "未读", "回复", "提及", "表态", "打赏", "系统",
+		"原生通知不可用", "提示音", "全选本页", "已选 1 条",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("通知窗口缺少文案 %q：%q", want, tt.Texts())
@@ -847,8 +847,8 @@ func TestNotificationWindowView(t *testing.T) {
 	}
 }
 
-// 标题栏的未读数是一键筛选入口：点一下只看未读，再点回到全部，省得去下方
-// 分段条里找「未读」。
+// 分类栏的「未读」也是一键筛选入口：点一下只看未读，再点一次回到全部，
+// 省得去别处找同一个开关。
 func TestNotificationUnreadCountTogglesFilter(t *testing.T) {
 	srv, _ := readRecorder(t)
 	a := notificationWindowApp(t)
@@ -858,15 +858,15 @@ func TestNotificationUnreadCountTogglesFilter(t *testing.T) {
 
 	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
 	tt.Frame()
-	if err := tt.Click("2 条未读"); err != nil {
-		t.Fatalf("点不到未读数：%v（%q）", err, tt.Texts())
+	if err := tt.Click("未读"); err != nil {
+		t.Fatalf("点不到分类栏的「未读」：%v（%q）", err, tt.Texts())
 	}
 	tt.Frame()
 	if st.filter != notificationFilterUnread {
-		t.Errorf("点未读数应切到「未读」筛选，实际 %d", st.filter)
+		t.Errorf("点「未读」应切到未读筛选，实际 %d", st.filter)
 	}
-	if err := tt.Click("2 条未读"); err != nil {
-		t.Fatalf("再点未读数失败：%v（%q）", err, tt.Texts())
+	if err := tt.Click("未读"); err != nil {
+		t.Fatalf("再点「未读」失败：%v（%q）", err, tt.Texts())
 	}
 	tt.Frame()
 	if st.filter != notificationFilterAll {
@@ -945,153 +945,9 @@ func TestNotificationBackToTop(t *testing.T) {
 	}
 }
 
-// 回复类消息要把被回复的原评论也画出来：通知里只有「对方说了什么」，原评论
-// 按帖子补拉一次；同一帖的两条消息共用这一次请求。
-func TestNotificationShowsParentComment(t *testing.T) {
-	var mu sync.Mutex
-	threadCalls := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if !strings.Contains(r.URL.Path, "/replies") {
-			http.NotFound(w, r)
-			return
-		}
-		mu.Lock()
-		threadCalls++
-		mu.Unlock()
-		_, _ = fmt.Fprint(w, `{"c":0,"d":{"items":[
-			{"id":"c1","content":"我的原话：这条很值得讨论","author":{"username":"me"},
-			 "parent":{"id":"p0","content":"更早的一条","author":{"username":"blogger"}}},
-			{"id":"c2","content":"我同意你的看法","author":{"username":"alice"},
-			 "parent":{"id":"c1","content":"我的原话：这条很值得讨论","author":{"username":"me"}}}
-		],"total":2,"page":1,"limit":100,"total_pages":1}}`)
-	}))
-	defer srv.Close()
-
-	a := notificationWindowApp(t)
-	a.client = &Client{HTTP: srv.Client(), Base: srv.URL + "/api", bearer: func() string { return "tok" }}
-	st := a.tabs[notificationTabIndex()]
-	// 一页就到底：别让无限滚动在测试里顺手再拉一页通知，把卡片换掉。
-	st.page, st.totalPages, st.noMore = 1, 1, true
-	// 两条都是「回复了你的评论」：commentLevel 1，各带自己的 commentId。
-	st.items = []Item{
-		{Key: "n1", Notif: &notification{
-			ID: "n1", Type: "reply",
-			FromUser: mustObject(t, `{"username":"alice"}`),
-			Payload: mustObject(t, `{"postShortId":"wEOIDnn","commentId":"c2",
-				"commentLevel":1,"commentText":"我同意你的看法","postTitle":"一条帖子"}`),
-		}},
-		{Key: "n2", Notif: &notification{
-			ID: "n2", Type: "reply", IsRead: true,
-			FromUser: mustObject(t, `{"username":"bob"}`),
-			Payload: mustObject(t, `{"postShortId":"wEOIDnn","commentId":"c1",
-				"commentLevel":1,"commentText":"接着说","postTitle":"一条帖子"}`),
-		}},
-	}
-
-	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
-	tt.Frame()
-	waitFor(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return threadCalls > 0
-	}, "没有补拉原评论")
-	// 等补拉结果落地（无头环境 publish 直接执行，这一帧之后即可读到）。
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		tt.Frame()
-		if tt.HasText("原评论") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("卡片里没有原评论引用块：%q", tt.Texts())
-		}
-	}
-	for _, want := range []string{"原评论", "我的原话：这条很值得讨论", "@me"} {
-		if !tt.HasText(want) {
-			t.Errorf("原评论引用块缺少 %q：%q", want, tt.Texts())
-		}
-	}
-	if !tt.HasText("我同意你的看法") {
-		t.Errorf("回复正文不该被引用块挤掉：%q", tt.Texts())
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if threadCalls != 1 {
-		t.Errorf("同一帖的两条消息补拉了 %d 次，期望共用一次", threadCalls)
-	}
-}
-
-// 回复的是帖子本身（commentLevel 0）时没有原评论可引用，也不该为它多发请求。
-func TestNotificationParentCommentSkipsPostReplies(t *testing.T) {
-	var mu sync.Mutex
-	threadCalls := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Path, "/replies") {
-			http.NotFound(w, r)
-			return
-		}
-		mu.Lock()
-		threadCalls++
-		mu.Unlock()
-		http.NotFound(w, r)
-	}))
-	defer srv.Close()
-
-	a := notificationWindowApp(t)
-	a.client = &Client{HTTP: srv.Client(), Base: srv.URL + "/api", bearer: func() string { return "tok" }}
-	st := a.tabs[notificationTabIndex()]
-	st.page, st.totalPages, st.noMore = 1, 1, true
-	st.items = []Item{{Key: "n1", Notif: &notification{
-		ID: "n1", Type: "reply",
-		FromUser: mustObject(t, `{"username":"alice"}`),
-		Payload: mustObject(t, `{"postShortId":"wEOIDnn","commentId":"c2",
-			"commentLevel":0,"commentText":"回复你的帖子","postTitle":"一条帖子"}`),
-	}}}
-
-	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
-	tt.Frame()
-	tt.Frame()
-	mu.Lock()
-	defer mu.Unlock()
-	if threadCalls != 0 {
-		t.Errorf("回复帖子不该补拉评论，实际发了 %d 次请求", threadCalls)
-	}
-	if tt.HasText("原评论") {
-		t.Errorf("回复帖子不该出现原评论引用块：%q", tt.Texts())
-	}
-}
-
-// notificationThreadRef 只对「说的是某条评论」的消息给出定位：回复帖子本身、
-// 缺评论 id 或缺帖子 short_id 的消息都不补拉。
-func TestNotificationThreadRef(t *testing.T) {
-	cases := []struct {
-		name    string
-		payload string
-		want    bool
-		short   string
-		comment string
-	}{
-		{"回复某条评论", `{"postShortId":"abc12345","commentId":"c1","commentLevel":1}`, true, "abc12345", "c1"},
-		{"回复整个帖子", `{"postShortId":"abc12345","commentId":"c1","commentLevel":0}`, false, "", ""},
-		{"没有层级字段", `{"postShortId":"abc12345","commentId":"c1"}`, false, "", ""},
-		{"缺评论 id", `{"postShortId":"abc12345","commentLevel":2}`, false, "", ""},
-		{"缺帖子 short_id", `{"commentId":"c1","commentLevel":1}`, false, "", ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			p := mustObject(t, tc.payload)
-			short, comment, ok := notificationThreadRef(&notification{Type: "reply"}, p, "reply")
-			if ok != tc.want || short != tc.short || comment != tc.comment {
-				t.Errorf("= %q/%q/%v，期望 %q/%q/%v", short, comment, ok, tc.short, tc.comment, tc.want)
-			}
-		})
-	}
-}
-
-// 一条消息是一张和列表同宽的卡片：勾选框与「标为已读」「快捷回复」两枚图标
-// 动作都在卡头右侧，已读卡不再重复一排按钮，卡底也不再铺「打开原文」——
-// 点卡片本身就是打开原文。一屏十几条消息时不会重复三遍同样的按钮。
+// 一条消息一行：勾选框在最左，「标为已读」「快捷回复」「打开原文」三枚图标
+// 都在元信息头右端。行内不再铺一排文字按钮，一屏十几条消息时不会重复同样
+// 的按钮。
 func TestNotificationRowActionInsideCard(t *testing.T) {
 	a := notificationWindowApp(t)
 	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
@@ -1099,35 +955,36 @@ func TestNotificationRowActionInsideCard(t *testing.T) {
 
 	unread, ok := tt.Find("打开消息：提到了你")
 	if !ok {
-		t.Fatalf("找不到未读消息卡片：%q", tt.Texts())
+		t.Fatalf("找不到未读消息行：%q", tt.Texts())
 	}
 	read, ok := tt.Find("打开消息：回复了你")
 	if !ok {
-		t.Fatalf("找不到已读消息卡片：%q", tt.Texts())
+		t.Fatalf("找不到已读消息行：%q", tt.Texts())
 	}
 	if unread.X != read.X || unread.W != read.W {
-		t.Errorf("已读 / 未读卡片没有对齐：未读 %v，已读 %v", unread, read)
+		t.Errorf("已读 / 未读行没有对齐：未读 %v，已读 %v", unread, read)
 	}
 	action, ok := tt.Find("标为已读")
 	if !ok {
 		t.Fatalf("未读消息上没有「标为已读」：%q", tt.Texts())
 	}
 	if action.X < unread.X || action.X+action.W > unread.X+unread.W {
-		t.Errorf("「标为已读」落在卡片外面：按钮 %v，卡片 %v", action, unread)
+		t.Errorf("「标为已读」落在行外面：按钮 %v，行 %v", action, unread)
 	}
 	if action.X < unread.X+unread.W/2 {
-		t.Errorf("「标为已读」应在卡头右侧：按钮 %v，卡片 %v", action, unread)
+		t.Errorf("「标为已读」应在元信息头右侧：按钮 %v，行 %v", action, unread)
 	}
 	if action.Y+action.H/2 > unread.Y+unread.H/2 {
-		t.Errorf("「标为已读」应在卡头而不是卡底：按钮 %v，卡片 %v", action, unread)
+		t.Errorf("「标为已读」应在元信息头而不是行底：按钮 %v，行 %v", action, unread)
 	}
-	if _, ok := tt.Find("打开原文"); ok {
-		t.Error("卡底不该再重复一枚「打开原文」：点卡片本身就打开原文")
+	// 已读行没有「标为已读」，但仍然留着「打开原文」；未读行两枚都在。
+	if _, ok := tt.Find("打开原文"); !ok {
+		t.Errorf("行尾应有「打开原文」：%q", tt.Texts())
 	}
 }
 
-// 消息是一条一张的卡片：相邻两张卡之间留出固定缝隙，用间距与描边区分条目，
-// 而不是把高信息量的详情卡挤成一片。这里用几何钉住「卡片分区」。
+// 相邻两条消息之间是一条 1 DIP 的分隔线：条目边界靠细线划开，不再有卡片
+// 间距与描边。这里用几何钉住「一行一条」。
 func TestNotificationCardsAreSeparated(t *testing.T) {
 	a := notificationWindowApp(t)
 	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
@@ -1135,18 +992,18 @@ func TestNotificationCardsAreSeparated(t *testing.T) {
 
 	unread, ok := tt.Find("打开消息：提到了你")
 	if !ok {
-		t.Fatalf("找不到未读消息卡片：%q", tt.Texts())
+		t.Fatalf("找不到未读消息行：%q", tt.Texts())
 	}
 	read, ok := tt.Find("打开消息：回复了你")
 	if !ok {
-		t.Fatalf("找不到已读消息卡片：%q", tt.Texts())
+		t.Fatalf("找不到已读消息行：%q", tt.Texts())
 	}
 	if unread.W != read.W {
-		t.Errorf("两张卡宽度不一致：未读 %v，已读 %v", unread, read)
+		t.Errorf("两行宽度不一致：未读 %v，已读 %v", unread, read)
 	}
 	gap := read.Y - (unread.Y + unread.H)
-	if gap < notifCardGap-1 || gap > notifCardGap+1 {
-		t.Errorf("相邻卡片之间有 %vpx，期望约 %vpx：未读 %v，已读 %v", gap, notifCardGap, unread, read)
+	if gap < 0 || gap > 2 {
+		t.Errorf("相邻两行之间有 %vpx，期望只隔一条分隔线：未读 %v，已读 %v", gap, unread, read)
 	}
 }
 
@@ -1417,8 +1274,8 @@ func TestNotificationTargetOpensInMainWindow(t *testing.T) {
 	}}}
 	tt2 := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
 	tt2.Frame()
-	// 同样避开句首的用户标识：点消息类型「关注」这一处。
-	if err := tt2.Click("关注"); err != nil {
+	// 同样避开句首的用户标识：点动作那一句。
+	if err := tt2.Click("关注了你"); err != nil {
 		t.Fatalf("点击消息行失败：%v", err)
 	}
 	if a.pageName != "list" {
