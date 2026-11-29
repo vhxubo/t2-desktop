@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,11 +14,20 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// enableNetLogRecording 打开记录器：记录只在网络调试窗口打开期间进行（见
+// netlog_ui.go），无头测试没有真实窗口，由用例手动开、结束自动关。
+func enableNetLogRecording(t *testing.T, a *app) {
+	t.Helper()
+	a.proxy.net.SetRecording(true)
+	t.Cleanup(func() { a.proxy.net.SetRecording(false) })
+}
+
 // 用真实的 httptest 服务与 proxyManager 的客户端走一遍请求，确认记录器把
 // 请求与响应都记了下来：方法、URL、状态码、响应体、请求体与耗时。
 func TestNetLogRecordsRequestAndResponse(t *testing.T) {
 	clearProxyEnv(t)
 	a := testApp(t)
+	enableNetLogRecording(t, a)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 服务端把请求体读完再回：顺带验证记录器读完的前半截被完整还回。
 		body, _ := io.ReadAll(r.Body)
@@ -67,10 +77,169 @@ func TestNetLogRecordsRequestAndResponse(t *testing.T) {
 	}
 }
 
+// 列表 / 详情接口的整包（一百条评论量级）要完整记下来：调试窗口里看到的
+// 就是全部正文，复制与 curl 拿到的也是全部。
+func TestNetLogKeepsCompleteBody(t *testing.T) {
+	clearProxyEnv(t)
+	a := testApp(t)
+	enableNetLogRecording(t, a)
+	body := `{"c":0,"m":"ok","d":{"items":[` +
+		strings.Repeat(`{"id":1,"content":"正文片段，带中文"},`, 4000) + `{}]},"t":1}`
+	if len(body) <= netLogMaxBody/2 {
+		t.Fatalf("测试正文太小，验不出截断：%d 字节", len(body))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/topics/1/replies", nil)
+	resp, err := a.proxy.Client(5 * time.Second).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	e := a.proxy.net.Snapshot()[0]
+	if e.RespBody != body {
+		t.Errorf("响应体没有完整记录：记录 %d 字节，实际 %d 字节", len(e.RespBody), len(body))
+	}
+	if e.RespTrunc || e.RespNote != "" {
+		t.Errorf("完整正文不该标截断：%v / %q", e.RespTrunc, e.RespNote)
+	}
+	if e.RespSize != len(body) {
+		t.Errorf("正文大小记录不对：%d，实际 %d", e.RespSize, len(body))
+	}
+
+	// 详情区：显示正文大小，整段进查看器（不截预览），「复制响应体」拿到全部。
+	tt := ui.NewTester(a.netLogWindowView, netLogWindowWidth, netLogWindowHeight)
+	tt.Frame()
+	if err := tt.Click("GET " + srv.URL + "/v1/topics/1/replies"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("正文大小") {
+		t.Errorf("详情区没有显示正文大小：%q", tt.Texts())
+	}
+	view := a.netLogBody(e)
+	if view == nil || !view.isJSON {
+		t.Fatal("响应体应当进 JSON 查看器")
+	}
+	// 整段都进查看器：4000 条正文各自成行，一条不少。
+	contents := 0
+	for _, row := range view.rows {
+		if strings.Contains(row.Text, `"content":`) {
+			contents++
+		}
+	}
+	if contents != 4000 {
+		t.Errorf("查看器漏了正文行：%d 条，期望 4000 条", contents)
+	}
+	if !tt.HasText("点任意一行复制该节点的 JSON") {
+		t.Errorf("查看器没有说明点行可复制：%q", tt.Texts())
+	}
+	if err := tt.Click("复制响应体"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := tt.Clipboard(); got != body {
+		t.Errorf("复制响应体应得到完整正文：拿到 %d 字节，实际 %d 字节", len(got), len(body))
+	}
+}
+
+// 超过单条上限的正文：记录到上限为止，并用「正文大小 + 截断说明」讲清楚
+// 丢了多少；查看器排的是记录下来的那段，复制拿到的也是那段。
+func TestNetLogTruncatedBodyReportsSize(t *testing.T) {
+	clearProxyEnv(t)
+	a := testApp(t)
+	enableNetLogRecording(t, a)
+	body := `{"c":0,"m":"ok","d":"` + strings.Repeat("x", netLogMaxBody) + `"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/topics", nil)
+	resp, err := a.proxy.Client(5 * time.Second).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	e := a.proxy.net.Snapshot()[0]
+	if !e.RespTrunc || len(e.RespBody) != netLogMaxBody {
+		t.Fatalf("超长正文应截断到 %d 字节：%d（%v）", netLogMaxBody, len(e.RespBody), e.RespTrunc)
+	}
+	if e.RespSize != len(body) {
+		t.Errorf("截断后仍应记下真实大小：%d，实际 %d", e.RespSize, len(body))
+	}
+
+	tt := ui.NewTester(a.netLogWindowView, netLogWindowWidth, netLogWindowHeight)
+	tt.Frame()
+	if err := tt.Click("GET " + srv.URL + "/v1/topics"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("响应体超过 " + netHumanSize(netLogMaxBody) + "，已截断") {
+		t.Errorf("截断时没有说明：%q", tt.Texts())
+	}
+	// 复制的仍是记录下来的那份（含截断）。
+	if err := tt.Click("复制响应体"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := len(tt.Clipboard()); got != netLogMaxBody {
+		t.Errorf("复制响应体应得到记录的全部字节 %d，实际 %d", netLogMaxBody, got)
+	}
+}
+
+// 正文总量超预算时从最旧的条目开始回收（请求体与响应体都算），最新的那条
+// 必须留着；清空后预算一并归零，不会越算越小。
+func TestNetLogBodyBudgetReclaimsOldest(t *testing.T) {
+	r := newNetRecorder()
+	r.SetRecording(true)
+	body := strings.Repeat("y", 2<<20)
+	var entries []*netEntry
+	for i := 0; i < 5; i++ {
+		// 5 条 ×（2 MB 请求 + 2 MB 响应）= 20 MB，超出 16 MB 预算。
+		e := &netEntry{URL: "https://x.test/" + strconv.Itoa(i), ReqBody: body}
+		r.append(e)
+		r.storeBody(e, body, false, len(body))
+		entries = append(entries, e)
+	}
+	if r.bodyBytes > netLogBodyBudget {
+		t.Errorf("正文总量应当被收在 %d 以内：%d", netLogBodyBudget, r.bodyBytes)
+	}
+	if entries[0].RespBody != "" || entries[0].ReqBody != "" {
+		t.Error("最旧的条目应当被回收正文")
+	}
+	if !strings.Contains(entries[0].RespNote, "已回收") ||
+		!strings.Contains(entries[0].ReqBodyNote, "已回收") {
+		t.Errorf("回收后要说明原因：%q / %q", entries[0].RespNote, entries[0].ReqBodyNote)
+	}
+	if entries[4].RespBody != body || entries[4].ReqBody != body {
+		t.Error("最新的条目不该被回收")
+	}
+	// 被回收的条目仍留在列表里，状态与头都还在。
+	if len(r.Snapshot()) != 5 {
+		t.Errorf("回收正文不应删记录：%d", len(r.Snapshot()))
+	}
+
+	r.Clear()
+	if r.bodyBytes != 0 {
+		t.Errorf("清空后正文预算应归零：%d", r.bodyBytes)
+	}
+}
+
 // 暂停后不再记录新请求，清空后缓冲为空；恢复后继续记录。
 func TestNetLogPauseAndClear(t *testing.T) {
 	clearProxyEnv(t)
 	a := testApp(t)
+	enableNetLogRecording(t, a)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`ok`))
 	}))
@@ -106,11 +275,59 @@ func TestNetLogPauseAndClear(t *testing.T) {
 	}
 }
 
+// 不开网络调试窗口就不记录：请求照发，缓冲里一条不留；开窗才开始记录，
+// 关窗即停记、清空并重置暂停。记录器只跟着窗口走。
+func TestNetLogRecordsOnlyWhileWindowOpen(t *testing.T) {
+	clearProxyEnv(t)
+	a := testApp(t)
+	// 这里不调用 enableNetLogRecording：本用例本身就在验开关。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`ok`))
+	}))
+	defer srv.Close()
+	client := a.proxy.Client(5 * time.Second)
+
+	do := func() {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/ping", nil)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+
+	do()
+	if n := a.proxy.net.Count(); n != 0 {
+		t.Fatalf("没开窗口时不该记录请求：%d 条", n)
+	}
+
+	a.proxy.net.SetRecording(true) // 相当于打开网络调试窗口
+	do()
+	if n := a.proxy.net.Count(); n != 1 {
+		t.Fatalf("开窗后应当记录请求：%d 条", n)
+	}
+
+	a.proxy.net.SetPaused(true)
+	a.proxy.net.SetRecording(false) // 相当于关窗
+	if n := a.proxy.net.Count(); n != 0 {
+		t.Errorf("关窗后应当清空缓冲：%d 条", n)
+	}
+	if a.proxy.net.Paused() {
+		t.Error("关窗后不该保留暂停状态")
+	}
+	do()
+	if n := a.proxy.net.Count(); n != 0 {
+		t.Errorf("关窗后不该继续记录：%d 条", n)
+	}
+}
+
 // 超长请求体只记前一段，但服务端必须收到完整内容；超长响应体同理截断。
 // 文本体截断展示，二进制体只留说明；两种情况下传输内容都不受影响。
 func TestNetLogTruncatesLongBodies(t *testing.T) {
 	clearProxyEnv(t)
 	a := testApp(t)
+	enableNetLogRecording(t, a)
 	big := strings.Repeat("x", netLogMaxBody*3)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -159,6 +376,7 @@ func TestNetLogTruncatesLongBodies(t *testing.T) {
 // 记录要能认出「已经记过」的请求，不给同一个请求记两次。
 func TestNetLogNoteUnwrappedSkipsMarkedRequests(t *testing.T) {
 	a := testApp(t)
+	enableNetLogRecording(t, a)
 	req, _ := http.NewRequest(http.MethodGet, "https://2libra.com/api/v1/me", nil)
 
 	// 带标记（已经过记录层）：不补记录。
@@ -187,6 +405,7 @@ func TestNetLogNoteUnwrappedSkipsMarkedRequests(t *testing.T) {
 func TestNetLogWindowView(t *testing.T) {
 	clearProxyEnv(t)
 	a := testApp(t)
+	enableNetLogRecording(t, a)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"c":0,"m":"ok","d":{"total":1,"page":1}}`))
@@ -241,6 +460,7 @@ func TestNetLogWindowView(t *testing.T) {
 func TestNetLogKindFilter(t *testing.T) {
 	clearProxyEnv(t)
 	a := testApp(t)
+	enableNetLogRecording(t, a)
 	jsonSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{}`))
@@ -282,6 +502,7 @@ func TestNetLogKindFilter(t *testing.T) {
 func TestNetLogDetailCopy(t *testing.T) {
 	clearProxyEnv(t)
 	a := testApp(t)
+	enableNetLogRecording(t, a)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"c":0,"m":"ok","d":{},"t":1}`))
 	}))
@@ -392,6 +613,7 @@ func TestNetCurlCommandEscapesSingleQuotes(t *testing.T) {
 func TestNetLogBodySelectable(t *testing.T) {
 	clearProxyEnv(t)
 	a := testApp(t)
+	enableNetLogRecording(t, a)
 	body := netPrettyJSON(`{"c":0,"m":"ok","d":{"total":1},"t":1}`)
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.netCodeBlock(c, body)

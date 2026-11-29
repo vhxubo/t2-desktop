@@ -29,6 +29,10 @@ var diagnosticsStartedAt = time.Now()
 const (
 	diagnosticsLogTailBytes = 2 << 20
 	diagnosticsDir          = "logs"
+	// diagnosticsBodyBudget 是诊断包里请求 / 响应正文的合计上限。正文本身
+	// 可能到几百 KB 一条，全打进 zip 会让包大到发不出去；超出的条目只留
+	// 头、状态与说明，并标上 body_omitted。
+	diagnosticsBodyBudget = 8 << 20
 )
 
 // diagnosticsOptions 是导出对话框里选中的两项。
@@ -424,15 +428,24 @@ func draftEntryCount(dir string) int {
 	return total
 }
 
-// diagnosticsNetLog 把网络记录按值快照后再脱敏，一行一条 JSON。
+// diagnosticsNetLog 把网络记录按值快照后再脱敏，一行一条 JSON。正文按
+// 总字节预算截收：包要能发出去，前面的条目优先保留完整正文。
 func (a *app) diagnosticsNetLog() ([]byte, error) {
 	if a.proxy == nil || a.proxy.net == nil {
 		return nil, nil
 	}
 	var buf strings.Builder
 	enc := json.NewEncoder(&buf)
+	used := 0
 	for _, e := range a.proxy.net.snapshotForExport() {
 		export := netEntryForExport(e)
+		if used+len(export.ReqBody)+len(export.RespBody) > diagnosticsBodyBudget {
+			export.ReqBody = ""
+			export.RespBody = ""
+			export.BodyOmitted = true
+		} else {
+			used += len(export.ReqBody) + len(export.RespBody)
+		}
 		if err := enc.Encode(export); err != nil {
 			return nil, err
 		}
@@ -458,8 +471,10 @@ type netEntryExport struct {
 	RespHeaders      []netHeaderExport `json:"resp_headers,omitempty"`
 	RespCT           string            `json:"resp_content_type,omitempty"`
 	RespBody         string            `json:"resp_body,omitempty"`
+	RespSize         int               `json:"resp_size,omitempty"`
 	RespTrunc        bool              `json:"resp_truncated,omitempty"`
 	RespNote         string            `json:"resp_note,omitempty"`
+	BodyOmitted      bool              `json:"body_omitted,omitempty"`
 	ElapsedMS        int64             `json:"elapsed_ms"`
 	Err              string            `json:"error,omitempty"`
 	Done             bool              `json:"done"`
@@ -478,6 +493,7 @@ func netEntryForExport(e netEntry) netEntryExport {
 		Status:           e.Status,
 		RespCT:           e.RespCT,
 		RespBody:         redactJSONBody(e.RespBody),
+		RespSize:         e.RespSize,
 		RespTrunc:        e.RespTrunc,
 		RespNote:         e.RespNote,
 		ElapsedMS:        e.Elapsed.Milliseconds(),
@@ -552,6 +568,7 @@ func diagnosticsReadme(opts diagnosticsOptions) string {
 		b.WriteString("  netlog.ndjson    未包含（导出时取消勾选）\n")
 	}
 	b.WriteString("\n不包含：令牌、草稿正文、图片与缓存文件本身。\n")
+	b.WriteString("网络记录只在「网络调试」窗口开着时采集，没开窗时不会记录任何请求（netlog.ndjson 为空）。\n")
 	b.WriteString("敏感值（Authorization、Cookie、令牌、OAuth code、代理密码）已替换为 ***。\n")
 	b.WriteString("日志是在运行中读取的，末尾可能是半行。\n")
 	b.WriteString("\n反馈时请说明：做了什么操作、期望结果、实际结果，并把本包一起附上。\n")

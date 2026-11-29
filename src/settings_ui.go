@@ -516,6 +516,8 @@ func (a *app) diagnosticsSettingsSection(c *ui.Context) {
 			a.publish(func() {})
 		}
 		settingsDescription(c, "网络记录会包含请求地址、状态码以及帖子标题与正文片段；取消勾选则不导出。", 2)
+		settingsDescription(c, "记录只在「网络调试」窗口开着时采集：平时不记录任何请求。"+
+			"要带请求记录的话，先打开网络调试窗口复现一次再导出。", 3)
 		if v := settingsCheckbox(c, "包含偏好原文", a.diagnosticsIncludePrefs); v != a.diagnosticsIncludePrefs {
 			a.diagnosticsIncludePrefs = v
 			a.publish(func() {})

@@ -23,16 +23,22 @@ import (
 // 读完时顺手截一段。所有记录放在进程级的环形缓冲里，网络调试窗口（见
 // netlog_ui.go）随时取快照展示，类似 Chrome DevTools 的 Network 面板。
 //
-// 记录器默认开启：不开启就「打开窗口只看到打开之后的请求」，排查问题时
-// 总是慢一步。上限与截断保证内存有界：最多 netLogMaxEntries 条，每条最多
-// 记 netLogMaxBody 字节的请求 / 响应体。
+// 记录器只在网络调试窗口打开期间工作（见 netlog_ui.go）：关窗即停记并清空
+// 缓冲，平时不记录任何请求——不开窗时不占内存，也不把请求与响应正文留在
+// 进程里。诊断包里的网络记录同样只有开过窗的那段时间有内容。记录上限与回收
+// 保证内存有界：最多 netLogMaxEntries 条，每条最多记 netLogMaxBody 字节的
+// 请求 / 响应体，全部正文合计不超过 netLogBodyBudget。
 
 const (
 	// netLogMaxEntries 是环形缓冲的条数上限。超出后丢最旧的记录。
 	netLogMaxEntries = 800
-	// netLogMaxBody 是单条记录里请求体 / 响应体各自的最大字节数。超出部分
-	// 截断并打上标记，界面会说明「已截断」。
-	netLogMaxBody = 16 << 10
+	// netLogMaxBody 是单条记录里请求体 / 响应体各自的最大字节数。列表与详情
+	// 接口整包（含一百条评论）通常在这个量级以内，所以调试窗口默认看到的是
+	// 完整正文；真超出的才截断并打标记。
+	netLogMaxBody = 256 << 10
+	// netLogBodyBudget 是缓冲里所有条目请求体 + 响应体正文的合计上限。超出
+	// 后从最旧的条目开始回收正文（记录本身保留），内存不随请求量增长。
+	netLogBodyBudget = 16 << 20
 )
 
 // netLogKind 是请求的分类，供调试窗口的过滤芯片使用。按「这行流量是谁的」
@@ -66,6 +72,7 @@ type netEntry struct {
 	RespHeaders []netHeader
 	RespCT      string // 响应 Content-Type，用于分类与展示判断
 	RespBody    string
+	RespSize    int // 实际读到的响应体字节数；截断时它大于 len(RespBody)
 	RespTrunc   bool
 	RespNote    string
 
@@ -73,6 +80,10 @@ type netEntry struct {
 	Err     string
 	Done    bool
 	Stream  bool // SSE 等长连接：响应体边流边记
+
+	// evicted 表示这条已被挤出环形缓冲。收回来的正文不再计量，晚到的
+	// 写入也直接丢掉，免得预算被看不见的记录吃掉。由记录器的锁保护。
+	evicted bool
 }
 
 // kind 返回这条记录的分类。响应头还没回来时先按 URL 猜：2Libra 的请求
@@ -118,19 +129,43 @@ type netRecorder struct {
 	mu      sync.Mutex
 	entries []*netEntry
 	seq     int
-	paused  bool
-	watch   []func() // 新记录 / 记录完成时通知（供调试窗口刷新）
+	// recording 表示网络调试窗口开着：只有这时才记录。关窗即停记并清空，
+	// 平时应用发出的请求完全不经过记录逻辑。
+	recording bool
+	paused    bool
+	watch     []func() // 新记录 / 记录完成时通知（供调试窗口刷新）
+	// bodyBytes 是缓冲里全部条目正文的字节合计，用于执行 netLogBodyBudget。
+	bodyBytes int64
 }
 
 func newNetRecorder() *netRecorder {
 	return &netRecorder{}
 }
 
-// active 报告当前是否应该记录。暂停时请求照发，只是不再写进缓冲。
+// active 报告当前是否应该记录。没开窗或暂停时请求照发，只是不再写进缓冲。
 func (r *netRecorder) active() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return !r.paused
+	return r.recording && !r.paused
+}
+
+// SetRecording 是网络调试窗口的开关：开窗开始记录，关窗停记、清掉暂停状态
+// 并释放缓冲。停记时已有记录一并丢掉——窗口都关了，留着既没人看又占内存。
+func (r *netRecorder) SetRecording(recording bool) {
+	r.mu.Lock()
+	r.recording = recording
+	if !recording {
+		r.paused = false // 暂停是窗口内的临时状态，不带进下一次开窗
+		r.clearLocked()
+	}
+	r.mu.Unlock()
+}
+
+// Recording 报告记录器是否处于开窗记录状态。
+func (r *netRecorder) Recording() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.recording
 }
 
 // SetPaused 暂停 / 恢复记录。
@@ -149,8 +184,18 @@ func (r *netRecorder) Paused() bool {
 // Clear 清空缓冲。已选中的条目由界面自己处理（按 ID 找不到就取消选中）。
 func (r *netRecorder) Clear() {
 	r.mu.Lock()
-	r.entries = nil
+	r.clearLocked()
 	r.mu.Unlock()
+}
+
+// clearLocked 清空缓冲并释放正文预算。条目一律标成 evicted：还在路上的响应
+// 晚到时不再写回缓冲，预算也不会被看不见的记录吃掉。
+func (r *netRecorder) clearLocked() {
+	for _, e := range r.entries {
+		e.evicted = true
+	}
+	r.entries = nil
+	r.bodyBytes = 0
 }
 
 // Snapshot 返回当前缓冲的浅拷贝（按时间先后）。界面每帧重新取，条目本身
@@ -230,17 +275,75 @@ func (r *netRecorder) notify() {
 	}
 }
 
-// append 把新记录放进缓冲，必要时挤掉最旧的，然后通知界面。
+// append 把新记录放进缓冲，必要时挤掉最旧的，然后通知界面。被挤掉的记录
+// 若还带着正文，一并从正文预算里扣掉；新记录的请求体也计入预算。
 func (r *netRecorder) append(e *netEntry) {
 	r.mu.Lock()
+	if !r.recording || r.paused {
+		// 记录刚刚被关掉或暂停（请求已经出发了）：这条不留在缓冲里，
+		// 晚到的响应也因为 evicted 不再占预算。
+		e.evicted = true
+		r.mu.Unlock()
+		return
+	}
 	r.seq++
 	e.ID = r.seq
 	r.entries = append(r.entries, e)
-	if len(r.entries) > netLogMaxEntries {
-		r.entries = r.entries[len(r.entries)-netLogMaxEntries:]
+	r.bodyBytes += int64(len(e.ReqBody))
+	if over := len(r.entries) - netLogMaxEntries; over > 0 {
+		for _, old := range r.entries[:over] {
+			r.bodyBytes -= int64(len(old.ReqBody) + len(old.RespBody))
+			old.evicted = true
+		}
+		r.entries = r.entries[over:]
 	}
 	r.mu.Unlock()
 	r.notify()
+}
+
+// storeBody 把读到的一段正文写进记录。同一条可能被写入多次（流式收尾、
+// 读完又补一次关闭），所以先扣掉旧值再按新值计量。写完检查正文总预算，
+// 超出就从最旧的条目开始回收。
+func (r *netRecorder) storeBody(e *netEntry, body string, truncated bool, size int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e.evicted {
+		return // 已经被挤出缓冲：界面看不到它，不再占预算
+	}
+	r.bodyBytes -= int64(len(e.RespBody))
+	e.RespBody = body
+	e.RespSize = size
+	e.RespTrunc = truncated
+	if truncated {
+		e.RespNote = "响应体超过 " + netHumanSize(netLogMaxBody) + "，已截断"
+	}
+	r.bodyBytes += int64(len(body))
+	r.trimBodiesLocked(e)
+}
+
+// trimBodiesLocked 在正文总量超预算时，从最旧的条目开始丢正文。正在写的
+// 这一条（keep）不丢；被丢的正文用 note 说明，界面不会凭空少一块。
+func (r *netRecorder) trimBodiesLocked(keep *netEntry) {
+	for _, e := range r.entries {
+		if r.bodyBytes <= netLogBodyBudget {
+			return
+		}
+		if e == keep {
+			continue
+		}
+		if e.ReqBody != "" {
+			r.bodyBytes -= int64(len(e.ReqBody))
+			e.ReqBody = ""
+			e.ReqBodyNote = "请求体已回收以控制内存，需要时清空列表后重发这个请求"
+		}
+		if e.RespBody != "" {
+			r.bodyBytes -= int64(len(e.RespBody))
+			e.RespBody = ""
+			e.RespTrunc = false
+			e.RespNote = "正文已回收（只保留最近 " + netHumanSize(netLogBodyBudget) +
+				" 的正文），需要时清空列表后重发这个请求"
+		}
+	}
 }
 
 // finish 补全耗时与完成标记，然后通知界面刷新这一条。
@@ -325,11 +428,13 @@ type netLogBody struct {
 	e     *netEntry
 	buf   bytes.Buffer
 	full  bool
+	total int // 实际读到的总字节数，用来告诉界面「共多大」
 }
 
 func (b *netLogBody) Read(p []byte) (int, error) {
 	n, err := b.inner.Read(p)
 	if n > 0 {
+		b.total += n
 		if room := netLogMaxBody - b.buf.Len(); room > 0 {
 			take := n
 			if take > room {
@@ -342,10 +447,12 @@ func (b *netLogBody) Read(p []byte) (int, error) {
 		} else {
 			b.full = true
 		}
-		if err == io.EOF {
-			b.store()
-			b.rec.finish(b.e)
-		}
+	}
+	if err != nil {
+		// EOF 或读失败都表示这一段读完了：立刻落库，不等 Close——有些调用方
+		// 拿到 err 就直接返回，不关 body。
+		b.store()
+		b.rec.finish(b.e)
 	}
 	return n, err
 }
@@ -360,15 +467,19 @@ func (b *netLogBody) Close() error {
 }
 
 func (b *netLogBody) store() {
-	b.e.RespBody = b.buf.String()
-	b.e.RespTrunc = b.full
-	if b.full {
-		b.e.RespNote = "响应体超过 " + netHumanSize(netLogMaxBody) + "，已截断"
-	}
+	b.rec.storeBody(b.e, b.buf.String(), b.full, b.total)
 }
 
+// netHumanSize 把字节数写成给界面看的短文本。
 func netHumanSize(n int) string {
-	return fmt.Sprintf("%.0f KB", float64(n)/1024)
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }
 
 // netLogMarkerKey 是请求 context 上的标记：经过记录 transport 的请求都带着
