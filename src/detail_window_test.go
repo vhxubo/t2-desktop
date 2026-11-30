@@ -1,6 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -344,5 +348,77 @@ func TestDetailToastTargetsFollowWindow(t *testing.T) {
 	a.closeDetailWindow(h)
 	if a.detailToast() != toastMain {
 		t.Fatal("窗口关掉后提示应退回主窗口")
+	}
+}
+
+// 通知点开的目标帖子已经在详情窗口里开着：要在旧状态上重新定位，而且必须
+// 先重拉评论第一页，否则通知指向的那条新评论不在旧列表里，视口只能扑空。
+func TestNotificationInOpenDetailWindowRefetchesBeforeLocating(t *testing.T) {
+	var mu sync.Mutex
+	getCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		getCount++
+		mu.Unlock()
+		_, _ = fmt.Fprint(w, envelopeJSON(`{"items":[
+			{"id":"c1","content":"老评论","floor":1,"created_at":"2026-11-01T10:00:00.000Z","author":{"username":"u"}},
+			{"id":"c2","content":"通知指向的新评论","floor":2,"created_at":"2026-11-29T10:00:00.000Z","author":{"username":"u"}}
+		],"total":2,"page":1,"limit":100,"total_pages":1}`))
+	}))
+	defer srv.Close()
+
+	a := detailWindowsApp(t)
+	a.kv = nil // 无头测试里别让迟到的缓存写盘和 t.TempDir 清理竞争
+	a.openDetailWindow(itemForWindow("wEOIDnn"))
+	h := a.detailWindows[0]
+	d := h.states[0]
+	// 详情窗口已经开着：评论列表是之前拉的，里面没有通知指向的那条。
+	pg := decodeReplies([]byte(detailRepliesJSON))
+	d.replyList = flattenReplies(pg)
+	d.replyLoaded = true
+
+	a.autoLoad = true
+	a.client = &Client{HTTP: srv.Client(), Base: srv.URL + "/api", Auth: a.auth}
+
+	mu.Lock()
+	before := getCount
+	mu.Unlock()
+	a.openNotificationTarget(siteBaseURL+"/post/social/wEOIDnn?commentId=c2", "n1")
+
+	// 没有重复开窗，游标和待已读记账都落在被复用的那篇上。
+	if len(a.detailWindows) != 1 || a.detail != d {
+		t.Fatal("通知目标已在详情窗口时应该复用那扇窗口和状态")
+	}
+	if d.focusID != "c2" || !d.focusPending {
+		t.Errorf("没有重新定位到通知指向的评论：focusID=%q pending=%v", d.focusID, d.focusPending)
+	}
+	if d.notifID != "n1" || d.notifCommentID != "c2" {
+		t.Errorf("待已读记账落错了状态：%+v", d)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		got := getCount
+		mu.Unlock()
+		if got > before {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("复用详情窗口时没有重拉评论：GET 次数仍为 %d", got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for {
+		if replyIndexByID(d.replyList, "c2") >= 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("重拉后通知指向的评论没有进列表：%+v", d.replyList)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if at := replyIndexByID(d.display, "c2"); at < 0 {
+		t.Errorf("评论到位后视口没有定位到它：display=%+v", d.display)
 	}
 }

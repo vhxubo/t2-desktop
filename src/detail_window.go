@@ -156,6 +156,20 @@ func (a *app) openDetailWindow(it Item) {
 		}
 		if i := h.indexOf(it.ShortID); i >= 0 {
 			h.active = i
+			d := h.states[i]
+			a.detail = d
+			if it.CommentID != "" {
+				// 这篇已经开着，通知 / 链接指向的评论是后到的，旧列表里没有它。
+				// 摆好定位目标并按扁平序展开（和新开详情一致），再重拉第一页：
+				// 定位是在拉取结果里找目标评论的，不刷新就会扑空。
+				d.focusID = it.CommentID
+				d.focusPending = true
+				d.focusTries = 0
+				d.focusMiss = false
+				d.flat = true
+				d.collapsed = nil
+				a.refreshRepliesFor(d)
+			}
 			a.focusDetailWindow(h)
 			return
 		}
