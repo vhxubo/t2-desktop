@@ -1280,13 +1280,16 @@ func (a *app) composeRedeem(c *ui.Context, st *composeState) {
 					Min: composeRedeemPerUserLo, Max: composeRedeemPerUserHi, Step: 1,
 				}).Label("每人可领数量")
 			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				display.Text(c, "红包上限", display.TextProps{
-					Type: display.TextSecondary, FontSize: 12, Rows: 1,
+			// 不开红包时不画金额上限：那是红包专属设置，别在兑换码页里碍眼。
+			if st.redPacket {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+					display.Text(c, "红包上限", display.TextProps{
+						Type: display.TextSecondary, FontSize: 12, Rows: 1,
+					})
+					action.Segmented(c, &st.redPacketIndex, redPacketLabels,
+						action.SegmentedProps{}).Label("红包金额上限")
 				})
-				action.Segmented(c, &st.redPacketIndex, redPacketLabels,
-					action.SegmentedProps{}).Label("红包金额上限")
-			})
+			}
 		})
 		ui.Row(c).FillWidth().Children(func() {
 			composeToggle(c, &st.redPacket, "同时开红包")

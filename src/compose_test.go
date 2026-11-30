@@ -779,6 +779,45 @@ func TestComposeDeadlineDateInputs(t *testing.T) {
 	}
 }
 
+// 红包金额上限是「同时开红包」的附属设置：没开红包时既不该画出上限控件，
+// 打开后要出现，再关掉又要收起。兑换码自己的「每人可领」始终保留。
+func TestComposeRedPacketLimitOnlyWhenEnabled(t *testing.T) {
+	a := testApp(t)
+	st := composeReady(a)
+	it := ui.NewTester(a.composeWindowView, composeWindowWidth, 1100)
+	it.Frame()
+	if err := it.Click("兑换码 / 红包"); err != nil {
+		t.Fatal(err)
+	}
+	it.Frame()
+	if it.HasText("红包上限") || it.HasText("红包金额上限") {
+		t.Fatalf("没开红包就画出了上限控件：%q", it.Texts())
+	}
+	if !it.HasText("每人可领") || !it.HasText("同时开红包") {
+		t.Fatalf("兑换码自己的设置不该被藏起来：%q", it.Texts())
+	}
+	if err := it.Click("同时开红包"); err != nil {
+		t.Fatalf("打开红包失败：%v：%q", err, it.Texts())
+	}
+	it.Frame()
+	if !st.redPacket {
+		t.Fatal("开关没写回状态")
+	}
+	if !it.HasText("红包上限") || !it.HasText("红包金额上限") {
+		t.Fatalf("开了红包却没画出上限控件：%q", it.Texts())
+	}
+	if err := it.Click("同时开红包"); err != nil {
+		t.Fatalf("关闭红包失败：%v：%q", err, it.Texts())
+	}
+	it.Frame()
+	if st.redPacket {
+		t.Fatal("开关没写回关闭状态")
+	}
+	if it.HasText("红包上限") || it.HasText("红包金额上限") {
+		t.Fatalf("关了红包还留着上限控件：%q", it.Texts())
+	}
+}
+
 // 主页的悬浮按钮（FAB）是发帖入口：它在列表页渲染出来，点一下打开窗口。
 func TestComposeFabOpensWindow(t *testing.T) {
 	a := testApp(t)
@@ -974,7 +1013,7 @@ func TestComposeWindowLayout(t *testing.T) {
 	openModule("可见性（谁可以看）", "可见范围", "所有人可见")
 	openModule("金币池", "初始金币", "中奖概率（0 = 默认）")
 	openModule("兑换码 / 红包", "兑换码（一行一个）", "批量粘贴", "清空兑换码",
-		"每人可领", "红包上限", "同时开红包")
+		"每人可领", "同时开红包")
 	openModule("评分", "评分对象", "分值", "理由")
 	openModule("竞猜", "竞猜标题", "设置截止时间")
 }
