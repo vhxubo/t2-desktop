@@ -213,6 +213,12 @@ func (a *app) notificationCardHeader(c *ui.Context, st *tabState, n *notificatio
 				a.markNotificationRead(toastNotifications, n.ID)
 			})
 		}
+		// 别人写的帖子 / 评论可以在消息行里直接表态或打赏，不必先跳详情。
+		// 点赞、收藏、收到打赏那些指向自己内容的消息不会出现这两个入口。
+		if a.canNotifyInteract(n) {
+			a.notificationInteractIcon(c, st, n, v, notifInteractReaction)
+			a.notificationInteractIcon(c, st, n, v, notifInteractReward)
+		}
 		a.notificationOpenIcon(c, v.TargetURL)
 	})
 }

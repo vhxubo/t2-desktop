@@ -73,6 +73,11 @@ type tabState struct {
 	quickReplyFocus   bool
 	quickReplyField   ui.Handle
 
+	// 行内快捷表态 / 打赏：同一时刻只展开一条消息的一个气泡，数据按需从
+	// 帖子详情读取（通知 payload 不带节点 uuid），读到的目标与草稿都在这份
+	// 状态里。网络结果经 publish 回到 UI 线程，不在这里保存任何 ui.Element。
+	notifInteract notificationInteractState
+
 	// 首页节点筛选：只在 UI 线程读写。filterOpen 是筛选 chip 的浮层，
 	// filterSearch 是浮层顶部的搜索词，filterRoot 是左列展开的父 slug。
 	// homeFilterNode 是首页的节点筛选；通知页的 filter 是另一种筛选，

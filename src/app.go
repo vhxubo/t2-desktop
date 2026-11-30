@@ -491,6 +491,10 @@ type app struct {
 	// noticeTargets 是「原生通知 id → 目标地址」的映射：系统通知的点击回调
 	// 只带 id，靠它把点击落回对应的帖子 / 评论，映射丢了就回到消息中心。
 	noticeTargets map[string]string
+	// notifInteractCache 是通知里快捷表态 / 打赏按需读取的帖子信息。通知
+	// payload 不带节点 uuid 与自己的表态状态，只能现读详情；缓存下来避免
+	// 同一篇帖子每次点开都多打一次详情（带令牌读详情还会给帖子加浏览量）。
+	notifInteractCache map[string]notifInteractCached
 	// seenNotifications 是一帧里「看到了就标已读」的消息：详情页在评论列表里
 	// 发现目标评论进入了可视区时记下来，该帧构建结束再发请求（见
 	// markNotificationSeen / flushSeenNotifications）。
