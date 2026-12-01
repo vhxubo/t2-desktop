@@ -42,12 +42,11 @@ func TestProfileAvatarOpensViewer(t *testing.T) {
 	}
 }
 
-// 用户资料卡的头像同样点开大图；相对地址按头像的补全规则化成绝对地址，
-// 预览里看到的那张与资料头用的是同一份。
+// 用户资料卡的头像同样点开大图；地址是服务端给的完整地址，原样进预览。
 func TestUserCardAvatarOpensViewer(t *testing.T) {
 	a := userCardTestApp(t)
 	const raw = "https://r2.2libra.com/avatars/alice.png"
-	a.userCard.user.Avatar = "/avatars/alice.png"
+	a.userCard.user.Avatar = raw
 	a.images.put(raw, solidBitmap(200, 200, color.RGBA{G: 200, A: 255}))
 
 	tt := ui.NewTester(a.userCardWindowView, userCardWindowWidth, userCardWindowHeight)

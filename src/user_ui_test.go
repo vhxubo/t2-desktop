@@ -424,22 +424,22 @@ func samePixels(a, b *image.RGBA) bool {
 	return true
 }
 
-// 头像地址可能是协议相对或站内绝对路径：补成绝对地址后才能走下载与缓存。
-func TestNormalizeAvatarURL(t *testing.T) {
+// 头像地址是不透明完整地址或 null：不解析路径、不推断归属、不拼域名。
+func TestAvatarAddressOpaque(t *testing.T) {
 	cases := map[string]string{
 		"":                               "",
 		"  https://r2.2libra.com/a.png ": "https://r2.2libra.com/a.png",
-		"//r2.2libra.com/a.png":          "https://r2.2libra.com/a.png",
-		"/avatars/a.png":                 "https://r2.2libra.com/avatars/a.png",
+		"//r2.2libra.com/a.png":          "//r2.2libra.com/a.png",
+		"/avatars/a.png":                 "/avatars/a.png",
 		"https://cdn.example/a.png":      "https://cdn.example/a.png",
-		// 新的随机标识与历史形态（带时间戳后缀）都不改写、不解析。
+		// 新的随机标识与历史形态（带时间戳后缀）都原样保留。
 		"https://r2.2libra.com/avatars/q7/8f3Kx2mQ7pR1tV5z.webp": "https://r2.2libra.com/avatars/q7/8f3Kx2mQ7pR1tV5z.webp",
 		"https://r2.2libra.com/avatars/12345_1699999999.png":     "https://r2.2libra.com/avatars/12345_1699999999.png",
 		"https://cdn.example.com/a/b.webp?v=2":                   "https://cdn.example.com/a/b.webp?v=2",
 	}
 	for in, want := range cases {
-		if got := normalizeAvatarURL(in); got != want {
-			t.Errorf("normalizeAvatarURL(%q) = %q，期望 %q", in, got, want)
+		if got := avatarAddress(in); got != want {
+			t.Errorf("avatarAddress(%q) = %q，期望 %q", in, got, want)
 		}
 	}
 }

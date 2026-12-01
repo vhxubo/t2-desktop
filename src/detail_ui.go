@@ -525,7 +525,7 @@ func fetchImageBytes(hc *http.Client, raw string) ([]byte, error) {
 // 不受页面切换影响：只要还有地址就继续重试（见 prefetchPersistent），
 // 地址为空表示用户没有头像，退回按昵称生成的图案。可以在每帧渲染时调用。
 func (a *app) ensureAvatar() {
-	raw := normalizeAvatarURL(a.auth.avatarURL())
+	raw := avatarAddress(a.auth.avatarURL())
 	if raw == "" {
 		return
 	}

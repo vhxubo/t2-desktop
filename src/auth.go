@@ -1153,9 +1153,9 @@ func (m *AuthManager) fetchIdentity(ctx context.Context, access string) {
 			if id.name != "" {
 				m.token.Username = id.name
 			}
-			if id.avatar != "" {
-				m.token.Avatar = id.avatar
-			}
+			// 头像地址随换头像 / 重置而变，服务端给 null 就是要清掉旧地址。
+			// 这里按本次身份响应整体覆盖，不把上一次会话的地址长期留着。
+			m.token.Avatar = id.avatar
 			_ = m.store.save(m.token)
 		}
 		m.mu.Unlock()

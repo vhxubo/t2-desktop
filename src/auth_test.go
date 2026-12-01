@@ -329,6 +329,35 @@ func TestFetchIdentityReadsNameAndAvatar(t *testing.T) {
 	}
 }
 
+// 服务端把头像重置为 null 时，旧地址不能一直留在会话里。
+func TestFetchIdentityClearsAvatarWhenNull(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"c":0,"d":{"username":"jimmy","avatar_url":null}}`)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	m := newAuthManager(dir)
+	m.apiBase = srv.URL + "/api"
+	m.http = srv.Client()
+	if err := m.storeToken(tokenData{
+		AccessToken: "T", TokenType: "Bearer", Username: "jimmy",
+		Avatar: "https://r2.2libra.com/avatars/old.png",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.fetchIdentity(context.Background(), "T")
+	if m.avatarURL() != "" {
+		t.Fatalf("旧头像没有清掉：%q", m.avatarURL())
+	}
+	var saved tokenData
+	if err := readJSONFile(filepath.Join(dir, "token.json"), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Avatar != "" {
+		t.Errorf("token.json 里还留着旧头像：%q", saved.Avatar)
+	}
+}
+
 // 退出登录也会走 onChange(nil)，UI 不能把它当成一次登录成功。
 func TestAuthChangedDistinguishesLogout(t *testing.T) {
 	a := testApp(t)

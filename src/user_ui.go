@@ -208,24 +208,17 @@ func avatarInitials(name string) string {
 	return string([]rune{first, last})
 }
 
-// normalizeAvatarURL 把服务端可能给出的相对头像地址补成绝对地址：协议相对
-// 的 //host 补 https:，站内绝对路径按媒体域名补全，与表情图片同一套规则。
-// 其余地址原样返回，交给调用方用 http(s) 校验拦掉。
-func normalizeAvatarURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	switch {
-	case strings.HasPrefix(raw, "//"):
-		return "https:" + raw
-	case strings.HasPrefix(raw, "/"):
-		return "https://r2.2libra.com" + raw
-	}
-	return raw
+// avatarAddress 取服务端给的头像地址。它是完整 http(s) 地址或 null（空串），
+// 是不透明地址：不解析路径、不据此推断归属、不拼域名。只清理首尾空白，
+// 与图片缓存登记地址时的口径一致；非 http(s) 地址由下载层拦掉。
+func avatarAddress(raw string) string {
+	return strings.TrimSpace(raw)
 }
 
 // avatarBitmap 只读缓存，不发起下载：头像由数据到达时的 prefetchAvatars
 // 预取，还没到就先由 avatarView 画生成的图案。
 func (a *app) avatarBitmap(raw string) *ui.Bitmap {
-	raw = normalizeAvatarURL(raw)
+	raw = avatarAddress(raw)
 	if raw == "" {
 		return nil
 	}
@@ -237,7 +230,7 @@ func (a *app) avatarBitmap(raw string) *ui.Bitmap {
 // 图还没加载完时先记下这次点击，由来源窗口下一帧的 viewerTick 补开预览。
 func (a *app) avatarWithProPreview(c *ui.Context, name, raw string, bmp *ui.Bitmap, size float32, pro bool) ui.Element {
 	el := a.avatarWithPro(c, name, bmp, size, pro)
-	url := normalizeAvatarURL(raw)
+	url := avatarAddress(raw)
 	if url == "" || !el.Valid() {
 		return el
 	}
@@ -263,16 +256,16 @@ func (a *app) avatarWithProPreview(c *ui.Context, name, raw string, bmp *ui.Bitm
 	return el
 }
 
-// prefetchAvatars 为头像地址启动一次后台下载。头像属于长期缓存：换头像要
-// 花金币、内容几乎不变，下载一次就长期留在本机，不参与定期清理。同一个
-// 地址只下一次：无论成功、失败还是仍在下载都记在缓存里，失败后不再重试，
-// 避免每帧重发注定失败的请求。
+// prefetchAvatars 为头像地址启动一次后台下载。缓存按服务端给的完整地址登记，
+// 换头像后地址变化，自然下载新地址，不会拿旧地址冒充当前头像。同一个地址只
+// 下一次：无论成功、失败还是仍在下载都记在缓存里，失败后不再重试，避免每帧
+// 重发注定失败的请求。
 func (a *app) prefetchAvatars(urls ...string) {
 	if !a.autoLoad {
 		return // headless 测试不碰网络
 	}
 	for _, raw := range urls {
-		raw = normalizeAvatarURL(raw)
+		raw = avatarAddress(raw)
 		if raw == "" {
 			continue
 		}
