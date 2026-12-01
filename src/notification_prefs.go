@@ -81,7 +81,7 @@ func notificationCategory(typ string) string {
 		return notifyCategoryReward
 	case "follow":
 		return notifyCategoryFollow
-	case "system", "pandora", "level_up", "content_check", "badge_unlocked":
+	case "system", "pandora", "level_up", "attribute_up", "content_check", "badge_unlocked":
 		return notifyCategorySystem
 	}
 	return notifyCategoryOther

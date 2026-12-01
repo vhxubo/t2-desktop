@@ -369,6 +369,7 @@ var notificationTypeLabels = map[string]string{
 	"follow":         "关注",
 	"favorite":       "收藏",
 	"level_up":       "升级",
+	"attribute_up":   "属性提升",
 	"content_check":  "检定",
 	"badge_unlocked": "徽章",
 }
@@ -387,7 +388,7 @@ func notificationKind(typ string) string {
 	switch typ {
 	case "reply", "reply_mention", "mention", "comment_pin", "favorite",
 		"system", "pandora", "reaction", "get_reward", "level_up",
-		"content_check", "badge_unlocked", "follow":
+		"attribute_up", "content_check", "badge_unlocked", "follow":
 		return typ
 	}
 	return "unknown"
@@ -401,7 +402,7 @@ func notificationTone(kind string) string {
 		return "primary"
 	case "favorite", "system", "pandora":
 		return "warning"
-	case "get_reward", "level_up", "badge_unlocked":
+	case "get_reward", "level_up", "attribute_up", "badge_unlocked":
 		return "success"
 	}
 	return "muted"
@@ -523,6 +524,8 @@ func notificationAction(kind string, p object) string {
 		return "打赏了你"
 	case "level_up":
 		return "等级提升了"
+	case "attribute_up":
+		return "属性值提升了"
 	case "content_check":
 		switch p.str("contentType") {
 		case "post":
@@ -564,6 +567,11 @@ func notificationDetail(kind string, p object) (string, string) {
 		return "潘多拉事件已生效", "muted"
 	case "level_up":
 		return p.str("message"), "success"
+	case "attribute_up":
+		// 正文是服务端给的可读文本，直接展示；字段名兼容几种常见写法，
+		// 都没有时给一句兜底，不让这一行空着。
+		return firstNonEmpty(p.str("message", "content", "text", "body", "description"),
+			"属性值提升了"), "success"
 	case "badge_unlocked":
 		if badge := p.str("badge_name"); badge != "" {
 			return "解锁徽章「" + badge + "」", "success"

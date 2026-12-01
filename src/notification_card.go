@@ -120,10 +120,16 @@ func (a *app) notificationCheckCell(c *ui.Context, st *tabState, n *notification
 
 // notificationAvatar 是行首头像：有操作者用统一的头像组件（Pro 会员连图标
 // 一起画），系统类消息没有操作者，换成一枚主色浅底的表情方块——它在视觉上
-// 仍占同样的 32 DIP，正文的起始位置不会跳。
+// 仍占同样的 32 DIP，正文的起始位置不会跳。表态是聚合事件，取点名里的第一位
+// 表态人作头像，和别人的消息一样显示用户；名单里仍只写昵称，不重复画头像。
 func (a *app) notificationAvatar(c *ui.Context, v notificationView) ui.Element {
-	if v.ActorName != "" {
-		return a.avatarWithPro(c, v.ActorName, a.avatarBitmap(v.ActorAvatar), notifAvatarSize, v.ActorIsPro)
+	name, avatar, pro := v.ActorName, v.ActorAvatar, v.ActorIsPro
+	if name == "" && len(v.Reaction.People) > 0 {
+		first := v.Reaction.People[0]
+		name, avatar, pro = first.Name, first.Avatar, first.IsPro
+	}
+	if name != "" {
+		return a.avatarWithPro(c, name, a.avatarBitmap(avatar), notifAvatarSize, pro)
 	}
 	tk := lobetheme.TokensOf(c)
 	return ui.Box(c).Size(notifAvatarSize, notifAvatarSize).Radius(tk.BorderRadiusSM).
@@ -143,6 +149,8 @@ func notificationAvatarGlyph(v notificationView) string {
 		return "🎁"
 	case "level_up":
 		return "⬆️"
+	case "attribute_up":
+		return "📈"
 	case "badge_unlocked":
 		return "🏅"
 	case "content_check":

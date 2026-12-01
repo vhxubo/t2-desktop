@@ -423,6 +423,31 @@ func TestNotificationViewSystemAndReward(t *testing.T) {
 	}
 }
 
+// 属性提升是已知类型：正文是可读文本，直接展示；没有正文时仍有兜底。
+func TestNotificationViewAttributeUp(t *testing.T) {
+	v := notificationViewOf(decodeNotificationObject(mustObject(t, `{
+		"id":"a1","type":"attribute_up","payload":{"message":"力量提升到 5 点"}
+	}`)))
+	if v.Kind != "attribute_up" || v.TypeLabel != "属性提升" || v.Tone != "success" {
+		t.Fatalf("属性提升类型不对：%+v", v)
+	}
+	if v.Action != "属性值提升了" || v.Detail != "力量提升到 5 点" || v.DetailTone != "success" {
+		t.Fatalf("属性提升正文不对：%+v", v)
+	}
+	if notice := notificationNative(decodeNotificationObject(mustObject(t, `{
+		"id":"a1","type":"attribute_up","payload":{"message":"魅力提升到 3 点"}
+	}`))); !strings.Contains(notice.Body, "魅力提升到 3 点") {
+		t.Errorf("系统通知没带上正文：%+v", notice)
+	}
+
+	fallback := notificationViewOf(decodeNotificationObject(mustObject(t, `{
+		"id":"a2","type":"attribute_up","payload":{}
+	}`)))
+	if fallback.Detail != "属性值提升了" {
+		t.Errorf("空正文兜底 = %q", fallback.Detail)
+	}
+}
+
 func TestNotificationViewUnknownType(t *testing.T) {
 	v := notificationViewOf(decodeNotificationObject(mustObject(t, `{
 		"id":"u1","type":"mystery_new_type","payload":{}

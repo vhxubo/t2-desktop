@@ -291,9 +291,9 @@ func countGoldPixels(img *image.RGBA, r ui.Rect) int {
 	return n
 }
 
-// 通知里的聚合表态只给行首一枚表情头像，点名的名单是纯文本：同一条消息里
-// 出现六七个小头像会把「几个表情、都有谁」这句短话挤散。
-func TestNotificationReactionNamesGetAvatars(t *testing.T) {
+// 通知里的表态行首也展示表态人的头像：聚合事件没有唯一操作者，取点名里的
+// 第一位；表情胶囊与名单文案照旧，名单里不重复画头像。
+func TestNotificationReactionRowHasAvatar(t *testing.T) {
 	a := newApp(t.TempDir())
 	if err := a.auth.storeToken(tokenData{AccessToken: "tok", TokenType: "Bearer"}); err != nil {
 		t.Fatal(err)
@@ -312,15 +312,17 @@ func TestNotificationReactionNamesGetAvatars(t *testing.T) {
 	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
 	tt.Frame()
 
-	// 行首是表情方块（没有操作者时的头像位），名单里不再各配一张小头像：
-	// 头像节点以昵称命名，这里应当一个都找不到。
-	if _, ok := tt.Find("👍"); !ok {
-		t.Fatalf("表态行首没有表情头像：%q", tt.Texts())
+	// 行首画第一位表态人的头像，尺寸与其他通知一致；其他点名仍是纯文本，
+	// 免得一行里连续出现几个小头像把「几个表情、都有谁」这句短话挤散。
+	avatar, ok := tt.Find("alice")
+	if !ok {
+		t.Fatalf("表态行首没有表态人头像：%q", tt.Texts())
 	}
-	for _, name := range []string{"alice", "bob"} {
-		if _, ok := tt.Find(name); ok {
-			t.Errorf("表态名单里的 %q 不该再单独画头像：%q", name, tt.Texts())
-		}
+	if got, want := avatar.W, notifAvatarSize; got != want {
+		t.Errorf("表态头像宽 %.1f，期望 %.1f", got, want)
+	}
+	if _, ok := tt.Find("bob"); ok {
+		t.Errorf("名单里的 bob 不该重复画头像：%q", tt.Texts())
 	}
 	if !tt.HasText("👍 3") || !tt.HasText("@alice") || !tt.HasText("@bob") {
 		t.Errorf("表态文案没有保留：%q", tt.Texts())
