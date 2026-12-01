@@ -434,6 +434,15 @@ func (a *app) submitNotificationQuickReply(st *tabState, n *notification, v noti
 				a.toast(toastNotifications, "回复失败："+friendlyError(err))
 				return
 			}
+			// 201 常只回 id / 楼层，不带挂载点。按提交时的目标补上，让它和
+			// 详情缓存里服务端下发的同一条评论身份一致，回到通知页不会被
+			// 当成两条（见 sameLocalReply）。
+			if created.ParentID == "" {
+				created.ParentID = target.postParentID()
+			}
+			if created.ReplyCommentID == "" {
+				created.ReplyCommentID = target.ID
+			}
 			// 只有接口确认成功才记账并画到消息下面；失败时草稿原样留着。
 			// 记账键与表态 / 打赏共用同一套（见 notificationActionTarget），
 			// 同一个目标的三件事才能在一条通知下面一起显示。

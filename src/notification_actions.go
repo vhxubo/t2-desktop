@@ -236,6 +236,10 @@ func localReplyText(r localActionReply) string {
 // sameLocalReply 判断两条本地回复是不是同一条：评论 id 优先；服务端偶尔
 // 不给 id 或本地记的是乐观副本时，退回「作者 + 正文 + 挂载点」比较。这条
 // 判断同时用在写入去重与展示去重上，避免同一条回复在通知里画出两遍。
+//
+// 挂载点可能只有一份副本带：通知快捷回复的 201 响应常常只回 id / 楼层 /
+// 作者，没带 parentId、replyCommentId 与 createdAt，而详情缓存里的同一条
+// 带全了。空值按「未知」处理，否则同一条回复会因为一边缺字段被当成两条。
 func sameLocalReply(a, b localActionReply) bool {
 	if id := strings.TrimSpace(a.Reply.ID); id != "" && id == strings.TrimSpace(b.Reply.ID) {
 		return true
@@ -245,8 +249,26 @@ func sameLocalReply(a, b localActionReply) bool {
 	}
 	return a.Reply.Author == b.Reply.Author &&
 		localReplyText(a) == localReplyText(b) &&
-		a.Reply.ParentID == b.Reply.ParentID &&
-		a.Reply.ReplyCommentID == b.Reply.ReplyCommentID
+		sameReplyMount(a.Reply.ParentID, b.Reply.ParentID) &&
+		sameReplyMount(a.Reply.ReplyCommentID, b.Reply.ReplyCommentID)
+}
+
+// sameReplyMount 比较挂载点；一边为空表示那份副本没带这个字段，不当成冲突。
+func sameReplyMount(a, b string) bool {
+	return a == "" || b == "" || a == b
+}
+
+// localReplyRicher 判断新副本是否比已留的那份更权威：带服务端 id 或时间的
+// 副本能让通知行画出正确的相对时间；两边都不全时保留先到的本地记账。
+func localReplyRicher(new, old localActionReply) bool {
+	newID, oldID := strings.TrimSpace(new.Reply.ID), strings.TrimSpace(old.Reply.ID)
+	if newID != "" && oldID == "" {
+		return true
+	}
+	if oldID != "" && newID == "" {
+		return false
+	}
+	return new.Reply.CreatedAt != "" && old.Reply.CreatedAt == ""
 }
 
 func (a *app) recordNotificationReaction(shortID, commentID, emoji string, mine bool) {
@@ -336,10 +358,22 @@ func (a *app) localRepliesForNotification(n *notification, v notificationView) [
 	}
 	rec := a.notifActionsFor(shortID, commentID)
 	out := make([]localActionReply, 0, len(rec.Replies)+4)
-	for _, r := range rec.Replies {
-		if !containsLocalReply(out, r) {
-			out = append(out, r)
+	addUnique := func(r localActionReply) {
+		for i, have := range out {
+			if !sameLocalReply(have, r) {
+				continue
+			}
+			// 服务端副本的 id / 时间更全时替换乐观副本，通知行才能画出
+			// 正确的时间；正文也以服务端为准。
+			if localReplyRicher(r, have) {
+				out[i] = r
+			}
+			return
 		}
+		out = append(out, r)
+	}
+	for _, r := range rec.Replies {
+		addUnique(r)
 	}
 	viewer := a.auth.username()
 	if viewer == "" {
@@ -356,11 +390,7 @@ func (a *app) localRepliesForNotification(n *notification, v notificationView) [
 			if r.Author != viewer || !replyMatchesNotifTargets(r, targets) {
 				continue
 			}
-			entry := localActionReply{Reply: r, Content: r.Content, SavedAt: at}
-			if containsLocalReply(out, entry) {
-				continue
-			}
-			out = append(out, entry)
+			addUnique(localActionReply{Reply: r, Content: r.Content, SavedAt: at})
 		}
 	}
 	if cached, ok := a.readCachedDetail(shortID); ok {
@@ -372,15 +402,6 @@ func (a *app) localRepliesForNotification(n *notification, v notificationView) [
 		}
 	}
 	return out
-}
-
-func containsLocalReply(list []localActionReply, r localActionReply) bool {
-	for _, have := range list {
-		if sameLocalReply(have, r) {
-			return true
-		}
-	}
-	return false
 }
 
 // replyMatchesNotifTarget 判断详情里的一条自己的评论是不是挂在通知指向的

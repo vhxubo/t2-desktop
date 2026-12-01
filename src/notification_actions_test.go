@@ -192,6 +192,57 @@ func TestNotificationMyReplyDeduplicatedAcrossSources(t *testing.T) {
 	}
 }
 
+// 真实复现：在通知里回一句（201 只带楼层，没带 id / 挂载点 / 时间），再打开
+// 详情页把服务端那份完整评论写进缓存，回到通知页只能画一行。两份副本的
+// id 与时间不同，去重要按正文身份认，且显示带时间的权威副本。
+func TestNotificationReplyAfterDetailShownOnce(t *testing.T) {
+	a := newApp(t.TempDir())
+	if err := a.auth.storeToken(tokenData{AccessToken: "tok", TokenType: "Bearer", Username: "reader"}); err != nil {
+		t.Fatal(err)
+	}
+	// 通知快捷回复记下的乐观副本：服务端 201 只确认了写入。
+	a.recordNotificationReply("AB12", "c1", replyItem{
+		Author: "reader", Floor: 2,
+	}, "我回的一句话")
+
+	// 打开详情页后缓存里是同一条评论的服务端副本，字段更全、id 也不同。
+	createdAt := time.Now().UTC().Format(time.RFC3339)
+	if err := a.kv.put(a.detailCacheKey("AB12"), cachedDetail{
+		Topic: topicDetail{ShortID: "AB12"},
+		Replies: []replyItem{
+			{ID: "server-id", Author: "reader", Content: "我回的一句话",
+				CreatedAt: createdAt, ParentID: "c1", ReplyCommentID: "c1"},
+		},
+		SavedAt: time.Now(),
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	n := &notification{ID: "n1", Type: "reply", IsRead: true,
+		FromUser: mustObject(t, `{"username":"alice"}`),
+		Payload:  mustObject(t, `{"postShortId":"AB12","commentId":"c1","commentLevel":1}`)}
+	v := notificationViewOf(n)
+	replies := a.localRepliesForNotification(n, v)
+	if len(replies) != 1 {
+		t.Fatalf("同一条回复不该有多份：%+v", replies)
+	}
+	if replies[0].Reply.ID != "server-id" {
+		t.Errorf("应保留字段更全的服务端副本：%+v", replies[0])
+	}
+
+	st := a.tabs[notificationTabIndex()]
+	st.loaded, st.noMore = true, true
+	st.items = []Item{{Key: n.ID, Notif: n}}
+	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
+	tt.Frame()
+	if got := countTextContains(tt, "我的回复：我回的一句话"); got != 1 {
+		t.Fatalf("通知里应只显示一行自己的回复，实际 %d：%q", got, tt.Texts())
+	}
+	if !hasText(tt, " · 刚刚") {
+		t.Errorf("应显示服务端副本上的时间：%q", tt.Texts())
+	}
+}
+
 // 重复提交同一条回复（例如补授权后重发）不该在本地堆出多条。
 func TestNotificationReplyRecordDeduplicates(t *testing.T) {
 	a := newApp(t.TempDir())

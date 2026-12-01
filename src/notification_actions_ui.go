@@ -27,16 +27,17 @@ func (a *app) notificationMyActionsView(c *ui.Context, n *notification, v notifi
 	tk := lobetheme.TokensOf(c)
 	ui.Column(c).FillWidth().Gap(3).Padding(6, 8).Radius(8).
 		Background(tk.FillTertiary).Children(func() {
-		// 最后一道去重按「真正要画的文字」而不是元数据：本地副本与服务端
-		// 副本的作者、挂载点、id 可能各不相同，但只要屏幕上那行字一样，
-		// 就只画一遍。
+		// 最后一道去重按回复正文，而不是整行渲染文字：本地乐观副本没有
+		// createdAt，服务端副本带时间，整行文字会因为尾巴上的「· 刚刚」
+		// 不同而各画一遍。只要正文一样就只画一遍，时间取更全的那份副本。
 		shown := make(map[string]bool, len(replies))
 		for _, r := range replies {
+			key := cleanExcerptText(localReplyText(r))
 			line := notificationMyReplyLineText(r)
-			if line == "" || shown[line] {
+			if line == "" || key == "" || shown[key] {
 				continue
 			}
-			shown[line] = true
+			shown[key] = true
 			display.Text(c, line, display.TextProps{
 				Type: display.TextSuccess, FontSize: 11, Rows: 2,
 			}).Label(line)
