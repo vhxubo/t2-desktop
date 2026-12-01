@@ -160,18 +160,21 @@ func (f *contentFilter) keywordHit(text string) (blockReason, bool) {
 
 // matchItem 判定一条列表行是否命中。作者为空或「匿名」不参与用户匹配；
 // 节点只按显示名匹配，Node.Name 为空时跳过；关键词匹配标题 / 正文摘要。
-// 最新评论行带被回复人（Extra.ReplyTo），它被屏蔽时整条不展示。
+// 最新评论行带被回复人（Extra.ReplyTo）、帖子作者（Extra.PostAuthor）与帖子
+// 标题（Extra.PostTitle）：服务端不过滤，命中任意维度都整条不展示，避免被
+// 屏蔽用户帖子下的他人评论仍把标题与跳转链接带出来。
 func (f *contentFilter) matchItem(it Item) (blockReason, bool) {
 	if f == nil {
 		return blockReason{}, false
 	}
 	author, text, node := it.Author, it.Title, it.Node.Name
-	var replyTo string
+	var replyTo, postAuthor, postTitle string
 	if x := it.Extra; x != nil {
 		if x.Author != "" {
 			author = x.Author // 最新评论行的 Item.Author 是空的
 		}
 		replyTo = x.ReplyTo
+		postAuthor, postTitle = x.PostAuthor, x.PostTitle
 		if x.Excerpt != "" {
 			text += " " + x.Excerpt
 		}
@@ -182,13 +185,16 @@ func (f *contentFilter) matchItem(it Item) (blockReason, bool) {
 	if r, ok := f.userHit(author); ok {
 		return r, true
 	}
+	if r, ok := f.userHit(postAuthor); ok {
+		return r, true
+	}
 	if r, ok := f.nodeHit(node); ok {
 		return r, true
 	}
 	if r, ok := f.userHit(replyTo); ok {
 		return r, true
 	}
-	return f.keywordHit(text + " " + replyTo)
+	return f.keywordHit(text + " " + postTitle + " " + replyTo)
 }
 
 // matchComment 判定一条详情评论。子回复由渲染层单独处理：这里只折叠这一条。

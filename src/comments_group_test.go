@@ -6,6 +6,45 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// 最新评论的 post.author 要原样解成帖子作者，用于按帖子维度过滤；字段为
+// null 或已注销用户时都按服务端给的名字处理，不自己推断归属。
+func TestDecodeLatestCommentPostAuthor(t *testing.T) {
+	c := decodeCommentItem(mustObject(t, `{
+		"id":"c1","content":"别人的评论","author":{"username":"bob"},
+		"post":{"short_id":"S1","title":"帖子标题","author":{"id":"u1","username":"alice"},
+			"node":{"name":"职场","slug":"work"},"comment_count":7}
+	}`))
+	if c.PostAuthor != "alice" || c.PostAuthorID != "u1" {
+		t.Fatalf("帖子作者 = %q / %q，期望 alice / u1", c.PostAuthor, c.PostAuthorID)
+	}
+	it := commentItemFrom(mustObject(t, `{
+		"id":"c1","content":"别人的评论","author":{"username":"bob"},
+		"post":{"short_id":"S1","title":"帖子标题","author":{"id":"u1","username":"alice"},
+			"node":{"name":"职场","slug":"work"}}
+	}`))
+	if it.Extra == nil || it.Extra.PostAuthor != "alice" || it.Extra.PostTitle != "帖子标题" {
+		t.Fatalf("列表行没带上帖子作者/标题：%+v", it.Extra)
+	}
+	if it.URL == "" {
+		t.Error("评论行仍应能跳转到帖子")
+	}
+
+	nullAuthor := decodeCommentItem(mustObject(t, `{
+		"id":"c2","content":"评论","author":{"username":"bob"},
+		"post":{"short_id":"S2","title":"标题","author":null}
+	}`))
+	if nullAuthor.PostAuthor != "" || nullAuthor.PostAuthorID != "" {
+		t.Errorf("post.author 为 null 时应留空：%+v", nullAuthor)
+	}
+	deleted := decodeCommentItem(mustObject(t, `{
+		"id":"c3","content":"评论","author":{"username":"bob"},
+		"post":{"short_id":"S3","title":"标题","author":{"id":"u2","username":"deleted_user"}}
+	}`))
+	if deleted.PostAuthor != "deleted_user" {
+		t.Errorf("已注销用户的名字应原样保留：%q", deleted.PostAuthor)
+	}
+}
+
 // 最新评论的分组只切分「相邻且同名」：A A A B A A 必须是 3、1、2 三组，
 // 不能因为 A 出现过就把后面那两条并回第一组，也不能把中间那条 B 吞掉。
 func TestGroupCommentsOnlyAdjacentSameAuthor(t *testing.T) {

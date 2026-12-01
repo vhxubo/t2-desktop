@@ -146,6 +146,54 @@ func TestContentFilterLatestCommentMatchesReplyTo(t *testing.T) {
 	}
 }
 
+// 服务端不过滤最新评论：被屏蔽用户帖子下的他人评论也得整行隐藏，否则
+// 标题与跳转链接仍会把那条帖子带出来。帖子节点与标题同样参与过滤。
+func TestContentFilterLatestCommentPostDimensions(t *testing.T) {
+	f := newContentFilter(contentFilterDTO{
+		BlockedUsers: []string{"alice"}, BlockedNodes: []string{"职场"}, Keywords: []string{"剧透"},
+	})
+	row := func(postAuthor, postTitle, node, body string) Item {
+		return Item{
+			Title: body, URL: "https://2libra.com/post/_/S1",
+			Extra: &rowExtra{
+				Author: "bob", PostAuthor: postAuthor, PostTitle: postTitle,
+				Node: nodeRef{Name: node}, Excerpt: body,
+			},
+		}
+	}
+	// 评论作者 bob 与正文都没命中，帖子作者被屏蔽。
+	if r, ok := f.matchItem(row("Alice", "甲的文章", "生活", "今天天气不错")); !ok || r.Kind != filterKindUser {
+		t.Fatalf("帖子作者被屏蔽应命中用户，得到 %+v %v", r, ok)
+	}
+	// 帖子节点被屏蔽。
+	if r, ok := f.matchItem(row("carol", "乙的文章", "职场", "今天天气不错")); !ok || r.Kind != filterKindNode {
+		t.Fatalf("帖子节点被屏蔽应命中节点，得到 %+v %v", r, ok)
+	}
+	// 帖子标题命中关键词。
+	if r, ok := f.matchItem(row("carol", "剧透预警", "生活", "今天天气不错")); !ok || r.Kind != filterKindKeyword {
+		t.Fatalf("帖子标题命中关键词应屏蔽，得到 %+v %v", r, ok)
+	}
+	// 三个帖子维度都没命中时放行。
+	if _, ok := f.matchItem(row("carol", "丙的文章", "生活", "今天天气不错")); ok {
+		t.Error("帖子维度都没命中不该屏蔽")
+	}
+
+	// 走列表过滤这条真实路径：整行消失，标题与链接都不再可见。
+	a := filterApp(t)
+	a.contentFilter.filter = f
+	raw := []Item{
+		row("alice", "别看这个标题", "生活", "别人的评论"),
+		row("carol", "可以看的标题", "生活", "正常评论"),
+	}
+	visible, hidden := a.filterItems(tabSpecs[4], raw)
+	if len(visible) != 1 || hidden != 1 {
+		t.Fatalf("可见 %d / 隐藏 %d，期望 1 / 1", len(visible), hidden)
+	}
+	if visible[0].Title != "正常评论" || visible[0].Extra.PostTitle != "可以看的标题" {
+		t.Fatalf("留下的不是正常那条：%+v", visible[0])
+	}
+}
+
 func TestValidateFilterDTO(t *testing.T) {
 	full := make([]string, contentFilterMaxPerList)
 	for i := range full {

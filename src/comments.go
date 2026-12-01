@@ -36,12 +36,14 @@ type rowExtra struct {
 	ReplyToIsPro  bool
 	// Content 是评论的原始 Markdown 正文：评论行走详情页同款 Markdown 渲染。
 	// Excerpt 仍保留，供动态行与纯文本场景（原生通知、筛选）使用。
-	Content     string
-	Excerpt     string
-	Quote       string
-	NodeLabel   string
-	Node        nodeRef
-	PostTitle   string
+	Content   string
+	Excerpt   string
+	Quote     string
+	NodeLabel string
+	Node      nodeRef
+	PostTitle string
+	// PostAuthor 是最新评论里所属帖子的作者名，用于按帖子维度过滤。
+	PostAuthor  string
 	When        string
 	Floor       int
 	ReplyCount  int
@@ -76,6 +78,8 @@ type commentItem struct {
 
 	PostShortID    string
 	PostTitle      string
+	PostAuthorID   string
+	PostAuthor     string
 	PostReplyCount int
 	NodeSlug       string
 	NodeID         string
@@ -234,6 +238,12 @@ func decodeCommentItem(o object) commentItem {
 	if post != nil {
 		c.PostShortID = post.str("short_id", "shortId")
 		c.PostTitle = cleanText(post.str("title", "name"))
+		// /v1/comments/latest 的 post.author 是 {id, username}；已注销用户为
+		// deleted_user，字段可能为 null。只取名字用于过滤，不解析其它字段。
+		if a := post.sub("author", "user"); a != nil {
+			c.PostAuthorID = a.str("id")
+			c.PostAuthor = authorName(a)
+		}
 		c.PostReplyCount = post.num("comment_count", "comments_count")
 		if n := post.sub("node"); n != nil {
 			c.NodeName = n.str("name", "title")
@@ -435,6 +445,7 @@ func commentItemFrom(o object) Item {
 		NodeLabel:     c.nodeLabel(),
 		Node:          nodeRefFromComment(c),
 		PostTitle:     c.PostTitle,
+		PostAuthor:    c.PostAuthor,
 		When:          relativeTime(c.CreatedAt),
 		Floor:         c.effectiveFloor(),
 		ReplyCount:    c.PostReplyCount,
