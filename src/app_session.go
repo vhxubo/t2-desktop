@@ -65,6 +65,9 @@ func (a *app) onAuthChanged(err error) {
 		a.pandora.wait = false
 		a.pandora.err = ""
 		a.pandora.busy = ""
+		// 重新授权后令牌可能变了，报价要重新查一次。
+		a.pandora.extend.confirm = false
+		a.pandora.extend.queriedFor = ""
 	}
 	// 「我的」窗口里的资料与列表随会话变化：退出后一律丢弃，下次打开时按
 	// 新的登录态重新拉取。

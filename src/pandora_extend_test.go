@@ -68,8 +68,8 @@ func TestDecodePandoraTodayActiveBoxInstanceID(t *testing.T) {
 	}
 }
 
-// 点「延期」先发只读报价，弹确认时显示报价；确认按钮带新幂等键发 POST，
-// 服务端改了价格时以 extend 响应的 cost 为准。
+// 进入弹窗时预取一次只读报价，卡片直接显示金币数；点「延期」只进确认，
+// 确认按钮带新幂等键发 POST，服务端改价时以 extend 响应的 cost 为准。
 func TestPandoraExtendQuoteThenCharge(t *testing.T) {
 	freezePandoraNow(t)
 	var mu sync.Mutex
@@ -127,29 +127,40 @@ func TestPandoraExtendQuoteThenCharge(t *testing.T) {
 	waitPandora(t, "今日状态", func() bool {
 		return a.pandora != nil && a.pandora.loaded && a.pandora.status.BoxKnown
 	})
+	waitPandora(t, "预取延期报价", func() bool { return a.pandora.extend.quote.Known })
+	if quoteGETs.Load() != 1 {
+		t.Fatalf("进入弹窗后报价请求 %d 次，期望 1", quoteGETs.Load())
+	}
 
 	tt := pandoraCardTester(a, 420, 400)
 	tt.Frame()
 	if _, ok := tt.Find("延期"); !ok {
 		t.Fatalf("卡片里没有延期入口：%q", tt.Texts())
 	}
-	if quoteGETs.Load() != 0 {
-		t.Fatalf("没点延期就查了报价：%d 次", quoteGETs.Load())
+	for _, want := range []string{"消耗 300 金币延期", "有效期至"} {
+		if !tt.HasText(want) {
+			t.Errorf("报价卡片缺少 %q：%q", want, tt.Texts())
+		}
+	}
+	for _, gone := range []string{"查询不扣金币", "确认后扣费", "不可撤销"} {
+		if tt.HasText(gone) {
+			t.Errorf("卡片里还有多余文案 %q：%q", gone, tt.Texts())
+		}
 	}
 	if err := tt.Click("延期"); err != nil {
 		t.Fatalf("点延期失败：%v", err)
 	}
-	waitPandora(t, "延期报价", func() bool { return a.pandora.extend.confirm })
+	if !a.pandora.extend.confirm {
+		t.Fatal("点延期没有进入确认")
+	}
 	if quoteGETs.Load() != 1 {
-		t.Fatalf("报价请求 %d 次，期望 1", quoteGETs.Load())
+		t.Fatalf("点延期又查了报价：%d 次", quoteGETs.Load())
 	}
 
 	tt = pandoraCardTester(a, 420, 400)
 	tt.Frame()
-	for _, want := range []string{"消耗 300 金币延期", "确认消耗 300 金币延期？", "延期后有效期至"} {
-		if !tt.HasText(want) {
-			t.Errorf("确认面板缺少 %q：%q", want, tt.Texts())
-		}
+	if !tt.HasText("消耗 300 金币延期") {
+		t.Errorf("确认面板缺少价格：%q", tt.Texts())
 	}
 	if err := tt.Click("消耗 300 金币延期"); err != nil {
 		t.Fatalf("点确认延期失败：%v", err)
@@ -177,6 +188,115 @@ func TestPandoraExtendQuoteThenCharge(t *testing.T) {
 	}
 	if a.pandora.extend.confirm || a.pandora.extend.quote.Known {
 		t.Error("延期完成后确认面板没有收起")
+	}
+}
+
+// 抽到盒子和重新进入弹窗时各取一次报价；today 校准、点延期都不重复查询。
+func TestPandoraExtendQuotePrefetchedOnDrawAndReentry(t *testing.T) {
+	freezePandoraNow(t)
+	var mu sync.Mutex
+	opened, rerolled := false, false
+	var quoteGETs, todayGETs atomic.Int32
+	var queried []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pandora/today":
+			todayGETs.Add(1)
+			mu.Lock()
+			o, rr := opened, rerolled
+			mu.Unlock()
+			if !o {
+				_, _ = io.WriteString(w, envelopeJSON(`{"has_box":false,"can_open":true,"opened_today":false}`))
+				return
+			}
+			id, name, used := "b1", "金币雨", 0
+			if rr {
+				id, name, used = "b2", "头像翻转", 1
+			}
+			_, _ = fmt.Fprintf(w, envelopeJSON(`{
+				"has_box":true,"can_open":false,"opened_today":true,
+				"box":{"box_instance_id":"%s","event_name":"%s","rarity":"bronze",
+					"reroll_used":%d,"reroll_limit":1,
+					"reroll_deadline_at":"2026-11-12T16:00:00.000Z",
+					"expire_at":"2026-11-13T16:00:00.000Z"}}`), id, name, used)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/pandora/open":
+			mu.Lock()
+			opened = true
+			mu.Unlock()
+			_, _ = io.WriteString(w, envelopeJSON(`{"box":{
+				"box_instance_id":"b1","event_name":"金币雨","rarity":"bronze",
+				"reroll_used":0,"reroll_limit":1,
+				"reroll_deadline_at":"2026-11-12T16:00:00.000Z",
+				"expire_at":"2026-11-13T16:00:00.000Z"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/pandora/reroll":
+			mu.Lock()
+			rerolled = true
+			mu.Unlock()
+			_, _ = io.WriteString(w, envelopeJSON(`{"box":{
+				"box_instance_id":"b2","event_name":"头像翻转","rarity":"silver",
+				"reroll_used":1,"reroll_limit":1,
+				"expire_at":"2026-11-13T16:00:00.000Z"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pandora/extend-cost":
+			quoteGETs.Add(1)
+			id := r.URL.Query().Get("box_instance_id")
+			mu.Lock()
+			queried = append(queried, id)
+			mu.Unlock()
+			cost := 300
+			if id == "b2" {
+				cost = 450
+			}
+			_, _ = fmt.Fprintf(w, envelopeJSON(`{"box_instance_id":"%s","extend_cost":%d,
+				"can_extend":true,"reason":null,"new_expire_at":"2026-11-14T16:00:00.000Z"}`), id, cost)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	a := pandoraTestApp(t, true)
+	a.client.Base = srv.URL + "/api"
+	a.client.HTTP = srv.Client()
+	a.showPandora()
+	waitPandora(t, "抽卡状态", func() bool {
+		return a.pandora != nil && a.pandora.loaded && a.pandora.status.CanOpen
+	})
+	if quoteGETs.Load() != 0 {
+		t.Fatalf("还没抽到盒子就查了报价：%d 次", quoteGETs.Load())
+	}
+
+	a.openPandoraBox()
+	waitPandora(t, "开盒后报价", func() bool {
+		return a.pandora.extend.quote.InstanceID == "b1" && quoteGETs.Load() == 1
+	})
+	waitPandora(t, "开盒状态校准", func() bool { return todayGETs.Load() >= 2 })
+	if quoteGETs.Load() != 1 {
+		t.Fatalf("开盒后报价查了 %d 次，期望 1", quoteGETs.Load())
+	}
+
+	a.pandora.open = false
+	a.openPandoraModal()
+	waitPandora(t, "重入弹窗报价", func() bool { return quoteGETs.Load() == 2 })
+
+	a.rerollPandoraBox()
+	waitPandora(t, "重抽后报价", func() bool {
+		return a.pandora.extend.quote.InstanceID == "b2" && quoteGETs.Load() == 3
+	})
+	waitPandora(t, "重抽状态校准", func() bool { return todayGETs.Load() >= 3 })
+	if quoteGETs.Load() != 3 {
+		t.Fatalf("重抽后报价查了 %d 次，期望 3", quoteGETs.Load())
+	}
+
+	a.pandora.open = false
+	a.openPandoraModal()
+	waitPandora(t, "二次重入报价", func() bool { return quoteGETs.Load() == 4 })
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(queried) != 4 || queried[0] != "b1" || queried[1] != "b1" ||
+		queried[2] != "b2" || queried[3] != "b2" {
+		t.Errorf("报价查询实例 = %v，期望 b1 b1 b2 b2", queried)
 	}
 }
 
@@ -212,15 +332,12 @@ func TestPandoraExtendBlockedReason(t *testing.T) {
 	waitPandora(t, "今日状态", func() bool {
 		return a.pandora != nil && a.pandora.loaded && a.pandora.status.BoxKnown
 	})
-	tt := pandoraCardTester(a, 420, 400)
-	tt.Frame()
-	if err := tt.Click("延期"); err != nil {
-		t.Fatalf("点延期失败：%v", err)
-	}
 	waitPandora(t, "不能延期的报价", func() bool { return a.pandora.extend.quote.Known })
 	if a.pandora.extend.confirm {
 		t.Error("不能延期时不该弹确认面板")
 	}
+	tt := pandoraCardTester(a, 420, 400)
+	tt.Frame()
 	tt = pandoraCardTester(a, 420, 400)
 	tt.Frame()
 	if !tt.HasText("这个事件不支持延期") {
@@ -259,13 +376,8 @@ func TestPandoraExtendQuoteUngranted(t *testing.T) {
 	waitPandora(t, "今日状态", func() bool {
 		return a.pandora != nil && a.pandora.loaded && a.pandora.status.BoxKnown
 	})
-	tt := pandoraCardTester(a, 420, 400)
-	tt.Frame()
-	if err := tt.Click("延期"); err != nil {
-		t.Fatalf("点延期失败：%v", err)
-	}
 	waitPandora(t, "报价未开通", func() bool { return a.pandora.extend.err != "" })
-	tt = pandoraCardTester(a, 420, 400)
+	tt := pandoraCardTester(a, 420, 400)
 	tt.Frame()
 	if !tt.HasText("延期报价未开通") {
 		t.Errorf("没有降级说明：%q", tt.Texts())
@@ -310,12 +422,14 @@ func TestPandoraExtendNeedsAuthorization(t *testing.T) {
 	waitPandora(t, "今日状态", func() bool {
 		return a.pandora != nil && a.pandora.loaded && a.pandora.status.BoxKnown
 	})
+	waitPandora(t, "延期报价", func() bool {
+		return pandoraExtendQuoteReady(a.pandora.extend.quote)
+	})
 	tt := pandoraCardTester(a, 420, 400)
 	tt.Frame()
 	if err := tt.Click("延期"); err != nil {
 		t.Fatal(err)
 	}
-	waitPandora(t, "延期报价", func() bool { return a.pandora.extend.confirm })
 	tt = pandoraCardTester(a, 420, 400)
 	tt.Frame()
 	if err := tt.Click("消耗 300 金币延期"); err != nil {
@@ -434,7 +548,7 @@ func TestPandoraExtendHintWithoutNewExpire(t *testing.T) {
 	if got != "消耗 300 金币延期" {
 		t.Errorf("提示 = %q", got)
 	}
-	if hint := pandoraExtendHint(pandoraExtendQuote{}); !strings.Contains(hint, "查询不扣金币") {
-		t.Errorf("未查询时没有说明报价只读：%q", hint)
+	if hint := pandoraExtendHint(pandoraExtendQuote{}); hint != "" {
+		t.Errorf("报价未就绪时不应写多余文案：%q", hint)
 	}
 }

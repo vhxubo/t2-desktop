@@ -21,8 +21,8 @@ import (
 //	POST /v1/pandora/open          开盲盒，无请求体（scope write:economy，需开通）🔑
 //	POST /v1/pandora/reroll        重抽，body 是 box_instance_id（同上）🔑
 //
-// 延期相关的报价（只读）与扣费端点在 pandora_extend.go：报价先查再确认，
-// 实际扣费以 POST 响应的 cost 为准。
+// 延期相关的报价（只读）与扣费端点在 pandora_extend.go：抽到盒子和重新进入
+// 弹窗时各查一次报价，点延期只进确认；实际扣费以 POST 响应的 cost 为准。
 //
 // 两个写端点都标 🔑：每次用户动作铸一个新的 Idempotency-Key，超时重试沿用
 // 同一个键；用户重新点动作时是一次新的动作，换新键。响应字段没有在文档里逐项
@@ -498,6 +498,8 @@ func (a *app) loadPandoraStatus() {
 			st.entryStatus = status
 			st.entryKnown = status.Known
 			st.err = ""
+			// 新读到的盒子也要有延期报价；同一事件已查过就跳过。
+			a.ensurePandoraExtendQuoted()
 		})
 	}()
 }
@@ -588,6 +590,9 @@ func (a *app) pandoraAction(kind string) {
 			st.entryStatus = next
 			st.entryKnown = true
 			st.loaded, st.wait, st.err = true, false, ""
+			// 抽到新盒子就取一次延期报价；点延期不再发只读请求。
+			st.extend.queriedFor = ""
+			a.ensurePandoraExtendQuoted()
 			// 结果已经在卡片里展示一次，这里不再发结果 toast。
 			// 动作响应不一定带完整今日状态，再读一次 today 校准。直接调
 			// loadPandoraStatus 而不是 reloadPandora：保留刚抽到的结果，

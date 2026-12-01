@@ -16,29 +16,31 @@ import (
 
 func (a *app) pandoraCard(c *ui.Context, st *pandoraState) {
 	tk := lobetheme.TokensOf(c)
-	switch {
-	case st.err != "" || st.wait:
-		// 整块读不到时说明原因并给重试入口，这是页面级状态，留在卡里。
-		ui.Column(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, pandoraCardError(st)).FontSize(12).TextColor(tk.ErrorText).
-				MaxLines(2)
-			if action.Button(c, "重试", action.ButtonProps{Size: lobetheme.Small}).Clicked() {
-				a.reloadPandora()
-			}
-		})
-	case st.busy != "":
-		a.pandoraCardProgress(c, "抽取中…")
-	case st.loading && !st.loaded:
-		a.pandoraCardProgress(c, "读取中…")
-	case st.status.BoxKnown && (st.status.OpenedToday || st.status.HasBox):
-		a.pandoraDrawnCard(c, st)
-	case st.status.CanOpen:
-		a.pandoraUnopenedCard(c)
-	default:
-		ui.Text(c, "今天没有可抽的盲盒").FontSize(13).TextColor(tk.TextSecondary)
-	}
-	// 延期入口只认事件编号：跨天的盒子也能从这里延期，不必先抽今天的卡。
-	a.pandoraExtendSection(c, st)
+	ui.Column(c).FillWidth().Gap(16).Children(func() {
+		switch {
+		case st.err != "" || st.wait:
+			// 整块读不到时说明原因并给重试入口，这是页面级状态，留在卡里。
+			ui.Column(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, pandoraCardError(st)).FontSize(12).TextColor(tk.ErrorText).
+					MaxLines(2)
+				if action.Button(c, "重试", action.ButtonProps{Size: lobetheme.Small}).Clicked() {
+					a.reloadPandora()
+				}
+			})
+		case st.busy != "":
+			a.pandoraCardProgress(c, "抽取中…")
+		case st.loading && !st.loaded:
+			a.pandoraCardProgress(c, "读取中…")
+		case st.status.BoxKnown && (st.status.OpenedToday || st.status.HasBox):
+			a.pandoraDrawnCard(c, st)
+		case st.status.CanOpen:
+			a.pandoraUnopenedCard(c)
+		default:
+			ui.Text(c, "今天没有可抽的盲盒").FontSize(13).TextColor(tk.TextSecondary)
+		}
+		// 延期入口只认事件编号：跨天的盒子也能从这里延期，不必先抽今天的卡。
+		a.pandoraExtendSection(c, st)
+	})
 }
 
 func (a *app) pandoraCardProgress(c *ui.Context, text string) {

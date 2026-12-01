@@ -17,11 +17,11 @@ import (
 //	GET  /v1/pandora/extend-cost?box_instance_id=...  scope read:economy，需开通
 //	POST /v1/pandora/extend                          scope write:economy，需开通 🔑
 //
-// 报价按查询时的事件状态实时算，不扣币也不改状态；只在这里「用户主动点延期」
-// 时才发，避免给没开通的账号每次开弹窗都制造一次 403。两次请求之间事件可能
-// 变化，所以界面用报价征询确认，真正扣多少以 extend 响应里的 cost 为准。
-// today 的 active_box_instance_id 只指向「生效中且被延期过」的事件，可能是
-// 跨天的盒子，报价优先用它定位。
+// 报价按查询时的事件状态实时算，不扣币也不改状态。只在「抽到盒子」和
+// 「重新进入潘多拉弹窗」时各查一次；点「延期」只进确认，不再发只读请求。
+// 未开通时只在卡片里降级说明，不弹授权。两次请求之间事件可能变化，界面用
+// 报价征询确认，真正扣多少以 extend 响应里的 cost 为准。
+// today 的 active_box_instance_id 指向跨天的生效事件，今天抽到的盒子优先。
 
 const (
 	pandoraExtendCostPath = "/v1/pandora/extend-cost"
@@ -118,19 +118,32 @@ func decodePandoraExtendResult(d json.RawMessage) pandoraExtendResult {
 	return out
 }
 
-// pandoraExtendInstanceID 是这次延期要定位的事件：跨天的已延期事件优先，
-// 否则用今天抽到的盒子。没有编号时连报价都不能查。
+// pandoraExtendInstanceID 是这次延期要定位的事件：今天抽到且仍在有效期内的
+// 盒子优先；没有时用 today 的 active_box_instance_id 定位跨天事件。没有编号
+// 时连报价都不能查。
 func pandoraExtendInstanceID(st *pandoraState) string {
 	if st == nil || !st.status.Known || st.busy != "" {
 		return ""
 	}
-	if id := strings.TrimSpace(st.status.ActiveBoxInstanceID); id != "" {
-		return id
-	}
 	if st.status.BoxKnown {
-		return strings.TrimSpace(st.status.Box.InstanceID)
+		if id := strings.TrimSpace(st.status.Box.InstanceID); id != "" {
+			expired := false
+			if raw := strings.TrimSpace(st.status.Box.ExpireAt); raw != "" {
+				if t, ok := profileTime(raw); ok && !pandoraNow().Before(t) {
+					expired = true
+				}
+			}
+			if !expired {
+				return id
+			}
+		}
 	}
-	return ""
+	return strings.TrimSpace(st.status.ActiveBoxInstanceID)
+}
+
+// pandoraExtendQuoteReady 判断报价是否已经能用来征询扣费确认。
+func pandoraExtendQuoteReady(q pandoraExtendQuote) bool {
+	return q.Known && q.CanExtend && q.CostKnown && q.InstanceID != ""
 }
 
 // pandoraCoinsText 保留服务端给的精度：整数不带小数点，避免「300.0000 金币」。
@@ -206,20 +219,35 @@ type pandoraExtendState struct {
 	err     string
 	confirm bool
 	seq     uint64
+	// queriedFor 是本次弹窗会话里已经为哪个事件查过报价。抽到盒子后和
+	// 重新进入弹窗时各清一次，避免 today 校准把同一事件重复查两遍。
+	queriedFor string
 }
 
-// loadPandoraExtendCost 是用户点「延期」后的第一步：只读报价，不扣币。
-// 报价失败只在卡片里降级说明，不弹授权框，也不影响抽卡状态。
-func (a *app) loadPandoraExtendCost() {
+// ensurePandoraExtendQuoted 在抽到盒子、读取今日状态与重新进入弹窗时调用：
+// 有可定位的事件且本次会话还没查过，就只读报价一次。查询不扣币。
+func (a *app) ensurePandoraExtendQuoted() {
 	st := a.pandora
 	if st == nil || st.extend.loading || st.extend.busy || st.busy != "" ||
 		!a.auth.loggedIn() {
 		return
 	}
 	instance := pandoraExtendInstanceID(st)
-	if instance == "" {
+	if instance == "" || st.extend.queriedFor == instance {
 		return
 	}
+	a.loadPandoraExtendCost(instance)
+}
+
+// loadPandoraExtendCost 只发只读报价。失败只在卡片里降级说明，不弹授权框，
+// 也不影响抽卡状态；「延期」按钮不再走这里。
+func (a *app) loadPandoraExtendCost(instance string) {
+	st := a.pandora
+	if st == nil || st.extend.loading || st.extend.busy || st.busy != "" ||
+		!a.auth.loggedIn() || strings.TrimSpace(instance) == "" {
+		return
+	}
+	st.extend.queriedFor = instance
 	st.extend.seq++
 	seq := st.extend.seq
 	st.extend.loading = true
@@ -246,9 +274,6 @@ func (a *app) loadPandoraExtendCost() {
 				return
 			}
 			st.extend.quote = quote
-			if quote.Known && quote.CanExtend && quote.CostKnown {
-				st.extend.confirm = true
-			}
 		})
 	}()
 }
@@ -267,8 +292,8 @@ func (a *app) submitPandoraExtend() {
 		return
 	}
 	quote := st.extend.quote
-	if !quote.Known || !quote.CanExtend || !quote.CostKnown || quote.InstanceID == "" {
-		a.toast(toastPandora, "还没拿到延期费用，请重新查询")
+	if !pandoraExtendQuoteReady(quote) {
+		a.toast(toastPandora, "还没拿到延期费用，请稍后再试")
 		st.extend.confirm = false
 		return
 	}

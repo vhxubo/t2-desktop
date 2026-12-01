@@ -32,7 +32,7 @@ func (a *app) showPandora() {
 }
 
 // openPandoraModal 在主线程打开弹窗。打开时补齐今日状态，第一帧就有可以抽
-// 的卡片，而不是先看一会儿空壳。
+// 的卡片；已有盒子时同时取一次延期报价。
 func (a *app) openPandoraModal() {
 	if !a.auth.loggedIn() {
 		a.requestLogin("登录 2Libra 后才能打开潘多拉盲盒。")
@@ -42,8 +42,14 @@ func (a *app) openPandoraModal() {
 		a.pandora = newPandoraState()
 	}
 	a.pandora.owner = a.auth.username()
+	wasOpen := a.pandora.open
 	a.pandora.open = true
+	if !wasOpen {
+		// 每次重新进入弹窗都取一次最新报价；同一次打开里不重复查。
+		a.pandora.extend.queriedFor = ""
+	}
 	a.ensurePandoraLoaded()
+	a.ensurePandoraExtendQuoted()
 	// headless 测试没有主循环：碰 mygo 的窗口会等一个不存在的处理者，
 	// 所以只把状态准备好，测试直接渲染 dialogs。
 	if a.win == nil {

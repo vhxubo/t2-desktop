@@ -155,7 +155,7 @@ func TestPandoraOpenAndRerollContract(t *testing.T) {
 	var keys []string
 	var bodies []string
 	var auths []string
-	var gets, opens, rerolls atomic.Int32
+	var gets, opens, rerolls, quotes atomic.Int32
 	opened, rerolled := false, false
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -226,6 +226,10 @@ func TestPandoraOpenAndRerollContract(t *testing.T) {
 			_, _ = io.WriteString(w, envelopeJSON(`{"box":{
 				"box_instance_id":"b1","event_name":"头像翻转",
 				"event_title":"头像翻转 24 小时","rarity":"silver"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pandora/extend-cost":
+			quotes.Add(1)
+			_, _ = io.WriteString(w, envelopeJSON(`{"box_instance_id":"b1","extend_cost":300,
+				"can_extend":true,"new_expire_at":"2026-11-14T16:00:00.000Z"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -264,6 +268,7 @@ func TestPandoraOpenAndRerollContract(t *testing.T) {
 	if !a.pandora.entryKnown || a.pandora.entryStatus.Box.EventName != "金币雨" {
 		t.Errorf("开盒后首页入口没有拿到事件名：%+v", a.pandora.entryStatus)
 	}
+	waitPandora(t, "开盒后延期报价", func() bool { return quotes.Load() >= 1 })
 
 	// 第二次抽奖：重抽。
 	a.rerollPandoraBox()
@@ -288,6 +293,7 @@ func TestPandoraOpenAndRerollContract(t *testing.T) {
 	if got := a.pandora.status.drawsUsed(); got != 2 {
 		t.Errorf("重抽后今日抽奖 %d/2，期望 2/2", got)
 	}
+	waitPandora(t, "重抽后延期报价", func() bool { return quotes.Load() >= 2 })
 	// 第二次结果同样只在卡片里出一次，没有 toast。
 	if pandoraHasToast(a, "已再抽一次") || pandoraHasToast(a, "盲盒已开启") {
 		t.Errorf("抽卡结果不该重复成 toast：%+v", a.toasts)
@@ -308,7 +314,8 @@ func TestPandoraOpenAndRerollContract(t *testing.T) {
 		t.Errorf("请求没有带令牌：%v", auths)
 	}
 	for _, p := range paths {
-		if p == "POST /api/v1/pandora/open" || p == "POST /api/v1/pandora/reroll" {
+		if p == "POST /api/v1/pandora/open" || p == "POST /api/v1/pandora/reroll" ||
+			p == "GET /api/v1/pandora/extend-cost" {
 			continue
 		}
 		if !strings.HasPrefix(p, "GET /api/v1/pandora/today") {
