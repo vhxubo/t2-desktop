@@ -37,6 +37,8 @@ func (a *app) pandoraCard(c *ui.Context, st *pandoraState) {
 	default:
 		ui.Text(c, "今天没有可抽的盲盒").FontSize(13).TextColor(tk.TextSecondary)
 	}
+	// 延期入口只认事件编号：跨天的盒子也能从这里延期，不必先抽今天的卡。
+	a.pandoraExtendSection(c, st)
 }
 
 func (a *app) pandoraCardProgress(c *ui.Context, text string) {

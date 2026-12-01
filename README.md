@@ -58,11 +58,11 @@
 | `profile` | 读取个人资料与头像 |
 | `read` | 读取公开内容（帖子 / 评论 / 节点） |
 | `read:me` | 读取我的收藏 / 书签 / 通知等私人内容 |
-| `read:economy` | 读取金币余额、流水与签到状态 |
+| `read:economy` | 读取金币余额、流水、签到状态与盲盒延期报价 |
 | `write:comment` | 以你的名义发表评论（逐次确认） |
 | `interact` | 收藏、表态、关注等互动 |
 | `write:topic`（按需） | 发表帖子、参与投票 |
-| `write:economy`（按需） | 金币变动：签到 / 打赏 / 佩戴徽章 / 解锁（**需逐项确认，不可逆**） |
+| `write:economy`（按需） | 金币变动：签到 / 打赏 / 佩戴徽章 / 解锁 / 盲盒延期（**需逐项确认，不可逆**） |
 | `upload`（按需） | 上传图片到官方图床（仅 Pro 会员与守护者开放） |
 
 > 私有内容（`read:me` / `read:economy`）只用于向你本人提供服务，不会向其他用户披露，
@@ -116,7 +116,8 @@
   对应模块；标题栏金币数实时联动，兑换码点开即领；打开应用静默签到一次，成功
   才提示，已签或失败都不打扰。评论框上方显示字数与预计扣费，并按现有徽章算出
   最省方案，可一键换成更便宜的徽章。
-- **潘多拉**：今日盲盒与抽奖进度。
+- **潘多拉**：今日盲盒与抽奖进度；可查询事件的延期报价，确认消耗多少金币后再扣费，
+  报价只读、跨天的生效事件也能延期。
 - **我的与资料卡**：概览 / 内容 / 回复 / 徽章墙 / 六维属性（权限分）五个标签页；
   粉丝与关注两个数字可以点开名单，行内直接回关 / 取关；可换头像（带裁剪）、用
   Markdown 编辑个人介绍；他人资料卡只读展示徽章墙与公开合集。
@@ -148,16 +149,13 @@
 - **诊断包**：把本机运行日志、网络记录与脱敏后的配置摘要打成一个 zip，只写到
   你选择的位置，不会自动上传。
 
-### 暂未接入的能力
+### 需开通的高级能力
 
-开放 API 里标「需开通」的高级能力，除盲盒延期外都已接入：金币池注资、
-竞猜参与、兑换码领取、更换头像、受限内容的读取 / 竞拍 / 解锁，以及发帖时
-创建隐藏内容（`restricted_*`，含 Pro 可见 / 打赏可见 / D20 属性检定 / 竞拍
-可见四种解锁方式）。未开通时只降级对应模块，不会绕过审核。
-
-盲盒延期（`POST /v1/pandora/extend`）暂不实现：文档只列出返回的 `cost` /
-`next_cost`，没有给出延期所消耗金币的确定规则；这一步会产生不可逆扣费，
-因此等文档补齐规则后再接。
+开放 API 里标「需开通」的高级能力都已接入：金币池注资、竞猜参与、兑换码
+领取、更换头像、受限内容的读取 / 竞拍 / 解锁、盲盒延期（先查只读报价
+`GET /v1/pandora/extend-cost`，确认后才 `POST /v1/pandora/extend` 扣费），
+以及发帖时创建隐藏内容（`restricted_*`，含 Pro 可见 / 打赏可见 / D20 属性
+检定 / 竞拍可见四种解锁方式）。未开通时只降级对应模块，不会绕过审核。
 
 ---
 
@@ -269,7 +267,7 @@ Go 源码、嵌入资源（图标、字体）与字典数据统一放在 `src/` 
 | 书签 / 合集 | `bookmarks.go`、`collections.go`、`collection_browse.go` |
 | 关注与粉丝名单 | `follows.go`、`follows_ui.go` |
 | 金币 / 兑换 / 金币池 | `coins.go`、`coins_ui.go`、`coins_window.go`、`redeem.go`、`redeem_history.go`、`reward_pool.go`、`bets.go` |
-| 潘多拉 | `pandora.go`、`pandora_ui.go`、`lottery.go` |
+| 潘多拉 | `pandora.go`、`pandora_extend.go`、`pandora_ui.go`、`pandora_extend_ui.go`、`pandora_dialog.go`、`lottery.go` |
 | 通知 | `notifications.go`、`notifications_ui.go`、`stream.go`（SSE）、`notify.go` |
 | 搜索 / 节点 | `search.go`、`search_ui.go`、`tags.go`、`nodes.go`、`node_catalog.go`、`node_edit.go`、`cascader.go`、`node_filter.go` |
 | 个人主页 / 资料卡 | `profile.go`、`profile_ui.go`、`attributes.go`（六维属性）、`badges.go`（徽章墙）、`user_card.go`、`user_card_ui.go`、`about_edit.go`、`avatar.go`、`avatar_crop.go` |

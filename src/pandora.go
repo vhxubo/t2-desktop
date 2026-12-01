@@ -17,9 +17,12 @@ import (
 // 界面是一张抽卡式的卡片：点一次抽第一张，之后卡片旁出现重置图标，点它才抽
 // 第二张；两个写端点各自发一次请求，结果只在卡片里展示一次。
 //
-//	GET  /v1/pandora/today   今日状态 + 当前事件（scope read:economy，需开通）
-//	POST /v1/pandora/open    开盲盒，无请求体（scope write:economy，需开通）🔑
-//	POST /v1/pandora/reroll  重抽，body 是 box_instance_id（同上）🔑
+//	GET  /v1/pandora/today         今日状态 + 当前事件（scope read:economy，需开通）
+//	POST /v1/pandora/open          开盲盒，无请求体（scope write:economy，需开通）🔑
+//	POST /v1/pandora/reroll        重抽，body 是 box_instance_id（同上）🔑
+//
+// 延期相关的报价（只读）与扣费端点在 pandora_extend.go：报价先查再确认，
+// 实际扣费以 POST 响应的 cost 为准。
 //
 // 两个写端点都标 🔑：每次用户动作铸一个新的 Idempotency-Key，超时重试沿用
 // 同一个键；用户重新点动作时是一次新的动作，换新键。响应字段没有在文档里逐项
@@ -94,8 +97,11 @@ type pandoraStatus struct {
 	OpenedToday    bool
 	ActiveExtended bool
 	NextOpenAt     string
-	Box            pandoraBox
-	BoxKnown       bool
+	// ActiveBoxInstanceID 只在「生效中且被延期过」的事件存在时出现，可能是
+	// 昨天开的盒；延期报价优先用它定位事件（见 pandoraExtendInstanceID）。
+	ActiveBoxInstanceID string
+	Box                 pandoraBox
+	BoxKnown            bool
 }
 
 // 本应用每天只有两次抽奖：开启盲盒算第一次，重抽算第二次。
@@ -210,12 +216,14 @@ func decodePandoraStatus(d json.RawMessage) pandoraStatus {
 		return pandoraStatus{}
 	}
 	out := pandoraStatus{
-		FlagsKnown:     o.has("has_box", "can_open", "opened_today", "next_open_at", "active_extended"),
-		HasBox:         o.flag("has_box", "hasBox"),
-		CanOpen:        o.flag("can_open", "canOpen"),
-		OpenedToday:    o.flag("opened_today", "openedToday"),
-		ActiveExtended: o.flag("active_extended", "activeExtended"),
-		NextOpenAt:     o.str("next_open_at", "nextOpenAt"),
+		FlagsKnown: o.has("has_box", "can_open", "opened_today", "next_open_at",
+			"active_extended", "active_box_instance_id"),
+		HasBox:              o.flag("has_box", "hasBox"),
+		CanOpen:             o.flag("can_open", "canOpen"),
+		OpenedToday:         o.flag("opened_today", "openedToday"),
+		ActiveExtended:      o.flag("active_extended", "activeExtended"),
+		NextOpenAt:          o.str("next_open_at", "nextOpenAt"),
+		ActiveBoxInstanceID: o.str("active_box_instance_id", "activeBoxInstanceId"),
 	}
 	if box := o.sub("box"); box != nil {
 		out.Box = decodePandoraBox(box)
@@ -309,6 +317,7 @@ func applyPandoraAction(prev, got pandoraStatus, action string) pandoraStatus {
 		next.OpenedToday = prev.OpenedToday
 		next.ActiveExtended = prev.ActiveExtended
 		next.NextOpenAt = prev.NextOpenAt
+		next.ActiveBoxInstanceID = prev.ActiveBoxInstanceID
 	}
 	if !next.BoxKnown {
 		next.Box, next.BoxKnown = prev.Box, prev.BoxKnown
@@ -394,6 +403,9 @@ type pandoraState struct {
 
 	// busy 是正在提交的动作："open" / "reroll"；卡片据此显示进度并禁用入口。
 	busy string
+
+	// extend 是延期报价与确认扣费的状态，与开盒 / 重抽分开，报价失败不影响抽卡。
+	extend pandoraExtendState
 
 	// owner 是这份状态属于哪个账号。重新授权（同一个账号补权限）时保留状态，
 	// 用户重新点重抽才能接着用原来的 box_instance_id；重新登录 / 退出则整体丢弃。
