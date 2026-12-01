@@ -495,6 +495,10 @@ type app struct {
 	// payload 不带节点 uuid 与自己的表态状态，只能现读详情；缓存下来避免
 	// 同一篇帖子每次点开都多打一次详情（带令牌读详情还会给帖子加浏览量）。
 	notifInteractCache map[string]notifInteractCached
+	// notifActions 是通知里我自己发过的回复 / 表态 / 打赏的本地记账，落盘在
+	// cache/notify.json（见 notification_actions.go）。网络回包成功后才写，
+	// 通知行据此在正文下面补出自己的回复。
+	notifActions notificationActionStore
 	// seenNotifications 是一帧里「看到了就标已读」的消息：详情页在评论列表里
 	// 发现目标评论进入了可视区时记下来，该帧构建结束再发请求（见
 	// markNotificationSeen / flushSeenNotifications）。

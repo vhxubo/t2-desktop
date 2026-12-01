@@ -42,6 +42,15 @@ const (
 
 	// notifHeaderHeight 是标题栏高度：要放得下 32 DIP 的搜索框与窗口按钮。
 	notifHeaderHeight float32 = 46
+	// notifSearchWidth 是搜索框在标题栏里的宽度：够放提示文案与几个字的关键词，
+	// 但不再 Grow 占满整条标题栏——输入框会吃掉指针事件，占满了窗口就拖不动。
+	// 窄窗口下可缩到 notifSearchMinWidth，其余空白留给可拖动的占位块。
+	notifSearchWidth    float32 = 220
+	notifSearchMinWidth float32 = 120
+	// notifIconSize / notifIconGlyph 是标题栏图标按钮（刷新、回顶）的方块与
+	// 图标尺寸：两枚同尺寸，32 高和窗口按钮齐平，只比通用小按钮大一点。
+	notifIconSize  float32 = 32
+	notifIconGlyph float32 = 18
 	// notifSidebarWidth 是分类栏宽度：容得下四字分类与右端的计数。
 	notifSidebarWidth float32 = 148
 	// notifToolbarHeight 是批量操作行高度。
@@ -277,12 +286,14 @@ func hairline(c *ui.Context, color ui.Color) {
 	ui.Box(c).FillWidth().Height(1).Shrink(0).Background(color)
 }
 
-// notificationTitleBar 是自绘标题栏：左边是铃铛、标题与未读数，中间是搜索
-// 框，右边是连接状态、刷新、回顶与窗口按钮。整条可拖动窗口、双击最大化。
+// notificationTitleBar 是自绘标题栏：左边是铃铛、标题与未读数，搜索框居中，
+// 右边是连接状态、刷新、回顶与窗口按钮。整条可拖动窗口、双击最大化。
 //
 // 搜索挪进标题栏是这一版的取舍：消息中心里「找一条旧消息」和「看新消息」
 // 一样常用，搜索框占一行会把它挤成次要动作；放进标题栏后，工具栏整行都能
-// 留给批量动作。
+// 留给批量动作。搜索框只占固定宽度，两侧各留一块不含输入的空白——输入框
+// 会截获指针事件，若让它 Grow 铺满标题栏，mygo 的 DragWindow 就收不到按下，
+// 窗口反而拖不动；留白分在两侧，看着也像有意的居中，而不是中间缺了一块。
 func (a *app) notificationTitleBar(c *ui.Context, st *tabState) {
 	tk := lobetheme.TokensOf(c)
 	ui.Row(c).Height(notifHeaderHeight).FillWidth().Shrink(0).AlignItems(ui.Center).
@@ -298,11 +309,18 @@ func (a *app) notificationTitleBar(c *ui.Context, st *tabState) {
 				}).Label(fmt.Sprintf("%s 条未读", count))
 			}
 		})
-		ui.Box(c).Grow(1).MinWidth(120).Children(func() {
+		// 搜索框两侧的空白专门留给拖动：都不处理输入，落在上面的按下会交给
+		// 父行的 DragWindow。父行居中对齐，空 Box 会塌成零高，显式给标题栏
+		// 高度保证能点到；两块一起伸缩，搜索框因此停在标题栏中间。
+		ui.Box(c).Height(notifHeaderHeight).Grow(1).MinWidth(0)
+		ui.Box(c).Width(notifSearchWidth).MinWidth(notifSearchMinWidth).Children(func() {
 			a.notificationSearch(c, st)
 		})
+		ui.Box(c).Height(notifHeaderHeight).Grow(1).MinWidth(0)
 		a.notificationStreamStatus(c)
-		a.smallRefreshButton(c, st.loading, func() { a.reloadNotifications() })
+		a.refreshIconButton(c, st.loading, notifIconSize, notifIconGlyph, func() {
+			a.reloadNotifications()
+		})
 		a.notificationTopButton(c, st)
 		titleBarButton(c, titleMinimize, "最小化", func() {
 			if win := a.notifWin; win != nil {
@@ -347,7 +365,7 @@ func (a *app) notificationSearch(c *ui.Context, st *tabState) {
 // 变灰，不会因为出现 / 消失把旁边的刷新按钮挤来挤去。
 func (a *app) notificationTopButton(c *ui.Context, st *tabState) {
 	b := action.ActionIcon(c, lucide.ArrowUp(), action.ActionIconProps{
-		Size: lobetheme.Small,
+		BlockSize: notifIconSize, GlyphSize: notifIconGlyph,
 	})
 	b.Label("返回顶部").Tooltip("回到最新的一条消息")
 	b.Disabled(!listScrolled(st))
@@ -394,23 +412,30 @@ func (a *app) smallAction(c *ui.Context, label string, disabled bool, onClick fu
 	}
 }
 
-// smallRefreshButton 是各窗口标题行共用的图标式「刷新」：平时只画一枚
+// refreshIconButton 是各窗口标题行共用的图标式「刷新」：平时只画一枚
 // lucide.RefreshCw，鼠标扫过时给 Lobe ActionIcon 的浅底与说明；请求在途时
-// 退成同尺寸的禁用转圈，避免连点。label 仍是「刷新」，读屏和点击测试照此命中。
-func (a *app) smallRefreshButton(c *ui.Context, busy bool, onClick func()) {
+// 退成同尺寸的禁用转圈，避免连点。box/glyph 决定按钮与图标大小，通知窗口的
+// 标题栏用大一号的版本。label 仍是「刷新」，读屏与点击测试都按这个名字找它。
+func (a *app) refreshIconButton(c *ui.Context, busy bool, box, glyph float32, onClick func()) {
 	const label, tip = "刷新", "重新加载"
 	if busy {
-		b := ui.ButtonBase(c).Size(24, 24).Center().Disabled(true).
+		b := ui.ButtonBase(c).Size(box, box).Center().Disabled(true).
 			Radius(6).Background(ui.Transparent).Border(1, ui.Transparent)
 		b.Label(label).Tooltip(tip)
-		b.Children(func() { lobeSpin(c, feedback.SpinProps{CustomSize: 14}) })
+		b.Children(func() { lobeSpin(c, feedback.SpinProps{CustomSize: glyph}) })
 		return
 	}
 	b := action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
-		Size: lobetheme.Small,
+		BlockSize: box, GlyphSize: glyph,
 	})
 	b.Label(label).Tooltip(tip)
 	b.OnClick(onClick)
+}
+
+// smallRefreshButton 是多数标题行用的 24 DIP 版本；通知窗口标题栏更高，
+// 直接调 refreshIconButton 用大一号尺寸。
+func (a *app) smallRefreshButton(c *ui.Context, busy bool, onClick func()) {
+	a.refreshIconButton(c, busy, 24, 14, onClick)
 }
 
 // notificationToolbar 是消息区顶部的一次批量动作：左边是「全选本页」与已选

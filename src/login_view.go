@@ -165,10 +165,13 @@ func (a *app) logoutAccount() {
 	}
 	a.auth.Logout()
 	if a.kv != nil && name != "" {
-		prefix := feedCachePrefix + strings.ToLower(name) + ":"
+		user := strings.ToLower(name)
+		// 信息流缓存与通知里的本地记账都按账号存，退账号时一起清掉，
+		// 免得下个账号看到上一账号回过、打赏过的内容。
+		prefixes := []string{feedCachePrefix + user + ":", notifActionPrefix + user + ":"}
 		go func() {
-			if _, err := a.kv.clearPrefixes(prefix); err != nil {
-				log.Printf("清理账号信息流缓存失败：%v", err)
+			if _, err := a.kv.clearPrefixes(prefixes...); err != nil {
+				log.Printf("清理账号缓存失败：%v", err)
 			}
 		}()
 	}

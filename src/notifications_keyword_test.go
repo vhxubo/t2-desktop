@@ -104,3 +104,42 @@ func TestNotificationSearchRow(t *testing.T) {
 		}
 	}
 }
+
+// 标题栏里的搜索不能 Grow 占满整条：输入框会截获指针事件，占满了窗口就没地方
+// 拖动。搜索框要有宽度上限，右侧还要留一块空白给 DragWindow——窄窗口也一样。
+func TestNotificationTitleBarKeepsDragSpace(t *testing.T) {
+	a := testApp(t)
+	idx := notificationTabIndex()
+	if idx < 0 {
+		t.Fatal("找不到通知页")
+	}
+	st := a.tabs[idx]
+	st.loaded = true
+
+	for _, width := range []int{notifWindowWidth, notifWindowMinWidth} {
+		tt := ui.NewTester(a.notificationsWindowView, width, notifWindowHeight)
+		tt.Frame()
+		search, ok := tt.Find("搜索通知内容")
+		if !ok {
+			t.Fatalf("%d 宽的窗口找不到搜索框：%q", width, tt.Texts())
+		}
+		if search.W > notifSearchWidth+8 {
+			t.Errorf("%d 宽的窗口搜索框太宽：%.0f DIP，上限 %.0f", width, search.W, notifSearchWidth)
+		}
+		refresh, ok := tt.Find("刷新")
+		if !ok {
+			t.Fatalf("%d 宽的窗口找不到刷新按钮：%q", width, tt.Texts())
+		}
+		gap := refresh.X - (search.X + search.W)
+		if gap < 80 {
+			t.Errorf("%d 宽的窗口搜索框右侧只剩 %.0f DIP 可拖动", width, gap)
+		}
+		// 点在空白中间不该把焦点抢进搜索框：输入框拿到指针事件时 mygo 的
+		// DragWindow 就收不到按下，窗口也就拖不动了。
+		tt.ClickAt(search.X+search.W+gap/2, search.Y+search.H/2)
+		tt.Frame()
+		if tt.Focused("搜索通知内容") {
+			t.Errorf("%d 宽的窗口拖动区把焦点送进了搜索框", width)
+		}
+	}
+}

@@ -1834,8 +1834,8 @@ func TestNotificationQuickReplyKeepsDraftOnFailure(t *testing.T) {
 	waitForShownToast(t, a, tt, "回复失败")
 }
 
-// 只有未读消息才提供快捷回复：已读消息已经看过，卡片头不再出现入口。
-func TestNotificationQuickReplyOnlyForUnread(t *testing.T) {
+// 快捷回复与已读状态无关：已读消息也能在消息行里补一句回复。
+func TestNotificationQuickReplyForReadAndUnread(t *testing.T) {
 	a := newApp(t.TempDir())
 	if err := a.auth.storeToken(tokenData{AccessToken: "tok", TokenType: "Bearer"}); err != nil {
 		t.Fatal(err)
@@ -1852,8 +1852,8 @@ func TestNotificationQuickReplyOnlyForUnread(t *testing.T) {
 
 	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
 	tt.Frame()
-	if tt.HasText("快捷回复") {
-		t.Fatalf("已读消息不该提供快捷回复：%q", tt.Texts())
+	if !tt.HasText("快捷回复") {
+		t.Fatalf("已读消息也应提供快捷回复：%q", tt.Texts())
 	}
 
 	st.items[0].Notif.IsRead = false

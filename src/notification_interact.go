@@ -12,6 +12,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	lobeoverlay "github.com/lobehub/lobe-mygo/pkg/overlay"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 )
@@ -202,6 +203,7 @@ func (a *app) openNotificationInteract(st *tabState, n *notification, v notifica
 	gen := s.gen
 	if cached, ok := a.notifInteractCache[target.ShortID]; ok {
 		applyNotifInteractCache(s, cached)
+		a.mergeLocalNotifReactions(s)
 		return
 	}
 	if a.client == nil {
@@ -248,6 +250,7 @@ func (a *app) loadNotificationInteract(st *tabState, n *notification, target not
 		}
 		s.loading = false
 		applyNotifInteractCache(s, cached)
+		a.mergeLocalNotifReactions(s)
 		if a.notifInteractCache == nil {
 			a.notifInteractCache = make(map[string]notifInteractCached)
 		}
@@ -346,7 +349,7 @@ func (a *app) submitNotificationReaction(st *tabState, emoji string) {
 	s.busy = true
 	s.subGen++
 	gen := s.subGen
-	id, isReply, shortID := s.id, t.CommentID != "", t.ShortID
+	id, isReply, shortID, commentID := s.id, t.CommentID != "", t.ShortID, t.CommentID
 	actor := a.auth.username()
 	ctx, cancel := context.WithTimeout(context.Background(), interactTimeout)
 	go func() {
@@ -376,6 +379,9 @@ func (a *app) submitNotificationReaction(st *tabState, emoji string) {
 				a.notifyInteractDone(err)
 				return
 			}
+			// 服务端确认后才落本地账：下次打开这条消息仍能看出我表过态，
+			// 取消也记下来，避免气泡里一直高亮一个已经取消的表情。
+			a.recordNotificationReaction(shortID, commentID, emoji, mine)
 			if mine {
 				a.toast(toastNotifications, "已添加表情 "+emoji)
 			} else {
@@ -417,7 +423,7 @@ func (a *app) submitNotificationReward(st *tabState) {
 	s.rewardErr = ""
 	s.rewardGen++
 	gen := s.rewardGen
-	id := s.id
+	id, shortID, commentID := s.id, t.ShortID, t.CommentID
 	actor := a.auth.username()
 	ctx, cancel := context.WithTimeout(context.Background(), interactTimeout)
 	go func() {
@@ -445,6 +451,7 @@ func (a *app) submitNotificationReward(st *tabState) {
 			cur.rewardSig = ""
 			cur.rewardErr = ""
 			cur.open = false
+			a.recordNotificationReward(shortID, commentID, amount)
 			a.toast(toastNotifications, fmt.Sprintf("已打赏 %d 金币", amount))
 			a.notifyInteractDone(nil)
 		})
@@ -510,7 +517,19 @@ func (a *app) notificationInteractPanel(c *ui.Context, st *tabState, n *notifica
 		if reward {
 			title = "打赏金币"
 		}
-		display.Text(c, title, display.TextProps{Strong: true, FontSize: 12, Rows: 1})
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			display.Text(c, title, display.TextProps{Strong: true, FontSize: 12, Rows: 1})
+			ui.Spacer(c).Grow(1)
+			// 气泡里点外面不一定能收起来，给一枚常驻的关闭按钮，加载中与
+			// 失败态也能退出。这里用可访问名标出用途，不额外加 Tooltip。
+			close := action.ActionIcon(c, lucide.X(), action.ActionIconProps{
+				Variant: action.ActionIconBorderless, Size: lobetheme.Small, GlyphSize: 12,
+			})
+			close.Label("关闭气泡")
+			if close.Clicked() {
+				s.open = false
+			}
+		})
 		if s.loading {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				lobeSpin(c, feedback.SpinProps{CustomSize: 13})

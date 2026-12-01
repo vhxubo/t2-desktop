@@ -84,6 +84,9 @@ func (a *app) notificationCard(c *ui.Context, it Item) {
 			if replying {
 				a.notificationQuickReplyEditor(c, st, n, v)
 			}
+			// 已经回过 / 表过态 / 打赏过的，在正文下面补一块本地记账：
+			// 只列接口确认成功的动作，失败不在这里留痕。
+			a.notificationMyActionsView(c, n, v)
 		})
 	})
 	row.Label("打开消息：" + v.Action)
@@ -207,8 +210,9 @@ func (a *app) notificationCardHeader(c *ui.Context, st *tabState, n *notificatio
 				Type: display.TextSecondary, FontSize: 11, Rows: 1,
 			}).Shrink(0)
 		}
+		// 回复入口与是否已读无关；「标为已读」只对未读消息有意义。
+		a.notificationQuickReplyIcon(c, st, n, v, replying)
 		if unread {
-			a.notificationQuickReplyIcon(c, st, n, v, replying)
 			a.notificationReadIcon(c, reading, func() {
 				a.markNotificationRead(toastNotifications, n.ID)
 			})
@@ -308,10 +312,15 @@ func hasUnreadItem(items []Item) bool {
    快捷回复
 ---------------------------------------------------------------- */
 
+// notifQuickReplyFieldHeight 是快捷回复输入框本身的可点击高度。field.Input 的
+// 外层行虽有 32 DIP，内层输入框默认却只有一行文字的高度（约 19 DIP），旁边紧挨
+// 取消 / 发送，目标太矮容易点偏；显式给高度让整块都能聚焦。
+const notifQuickReplyFieldHeight float32 = 32
+
 // notificationQuickReplyIcon 是行尾的「快捷回复」：一枚折返箭头图标，与
-// 「标为已读」并排。只对未读消息出现——已读消息已经看过，不再需要从通知里
-// 直接回一句；v.CanReply 由 notificationQuickReplyTarget 判定，缺帖子定位、
-// 或三级评论缺挂载点的消息不出现入口。
+// 「标为已读」并排。已读消息也留着这个入口——看过原文之后再回头补一句同样
+// 常见，不必先把消息改回未读；v.CanReply 由 notificationQuickReplyTarget
+// 判定，缺帖子定位、或三级评论缺挂载点的消息不出现入口。
 func (a *app) notificationQuickReplyIcon(c *ui.Context, st *tabState, n *notification, v notificationView, replying bool) {
 	if st == nil || n == nil || !v.CanReply || v.ReplyShortID == "" || replying {
 		return
@@ -349,9 +358,10 @@ func (a *app) notificationQuickReplyEditor(c *ui.Context, st *tabState, n *notif
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 			in := composeInput(c, &st.quickReplyDraft, field.InputProps{
-				Placeholder: placeholder, Size: lobetheme.Small,
+				Placeholder: placeholder, Size: lobetheme.Middle,
 			})
-			in.Label("快捷回复内容").Bind(&st.quickReplyField)
+			in.Label("快捷回复内容").Bind(&st.quickReplyField).
+				Height(notifQuickReplyFieldHeight)
 			if st.quickReplyFocus {
 				st.quickReplyField.Focus(c)
 				st.quickReplyFocus = false
@@ -361,7 +371,7 @@ func (a *app) notificationQuickReplyEditor(c *ui.Context, st *tabState, n *notif
 			})
 		})
 		if action.Button(c, "取消", action.ButtonProps{
-			Size: lobetheme.Small, Variant: action.Text,
+			Size: lobetheme.Middle, Variant: action.Text,
 		}).Disabled(posting).Clicked() {
 			st.quickReplyOpen = ""
 			st.quickReplyDraft = ""
@@ -369,7 +379,7 @@ func (a *app) notificationQuickReplyEditor(c *ui.Context, st *tabState, n *notif
 		}
 		if a.auth == nil || !a.auth.loggedIn() {
 			if action.Button(c, "登录", action.ButtonProps{
-				Size: lobetheme.Small, Variant: action.Primary,
+				Size: lobetheme.Middle, Variant: action.Primary,
 			}).Tooltip("登录后回复").Disabled(posting).Clicked() {
 				a.submitNotificationQuickReply(st, n, v)
 			}
@@ -380,7 +390,7 @@ func (a *app) notificationQuickReplyEditor(c *ui.Context, st *tabState, n *notif
 			sendLabel = "发送中"
 		}
 		if action.Button(c, sendLabel, action.ButtonProps{
-			Size: lobetheme.Small, Variant: action.Primary,
+			Size: lobetheme.Middle, Variant: action.Primary,
 		}).Disabled(posting).Clicked() {
 			a.submitNotificationQuickReply(st, n, v)
 		}
@@ -416,7 +426,7 @@ func (a *app) submitNotificationQuickReply(st *tabState, n *notification, v noti
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	go func() {
 		defer cancel()
-		_, err := a.client.createReply(ctx, shortID, content, target)
+		created, err := a.client.createReply(ctx, shortID, content, target)
 		a.publish(func() {
 			st.quickReplyPosting = false
 			if err != nil {
@@ -424,6 +434,11 @@ func (a *app) submitNotificationQuickReply(st *tabState, n *notification, v noti
 				a.toast(toastNotifications, "回复失败："+friendlyError(err))
 				return
 			}
+			// 只有接口确认成功才记账并画到消息下面；失败时草稿原样留着。
+			// 记账键与表态 / 打赏共用同一套（见 notificationActionTarget），
+			// 同一个目标的三件事才能在一条通知下面一起显示。
+			actionShortID, actionCommentID := notificationActionTarget(n, v)
+			a.recordNotificationReply(actionShortID, actionCommentID, created, content)
 			if st.quickReplyOpen == id {
 				st.quickReplyOpen = ""
 				st.quickReplyDraft = ""

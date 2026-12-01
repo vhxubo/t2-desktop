@@ -245,6 +245,30 @@ func TestNotificationQuickReward(t *testing.T) {
 	waitForShownToast(t, a, tt, "已打赏 200 金币")
 }
 
+// 气泡里常驻关闭按钮：点它只收起气泡，不打开帖子，也不改结果状态。
+func TestNotificationInteractCloseButton(t *testing.T) {
+	_, srv := newNotifInteractServer(t)
+	a, st := notifInteractTestApp(t, srv, notifInteractReply)
+
+	tt := ui.NewTester(a.notificationsWindowView, notifWindowWidth, notifWindowHeight)
+	tt.Frame()
+	if err := tt.Click("快速表态"); err != nil {
+		t.Fatalf("点击表态入口失败：%v（%q）", err, tt.Texts())
+	}
+	waitNotifReady(t, st)
+	tt.Frame()
+	if err := tt.Click("关闭气泡"); err != nil {
+		t.Fatalf("点击关闭按钮失败：%v（%q）", err, tt.Texts())
+	}
+	if st.notifInteract.open {
+		t.Error("点关闭后气泡仍处于打开状态")
+	}
+	tt.Frame()
+	if _, ok := tt.Find("选择表情 ❤️"); ok {
+		t.Errorf("气泡收起后不该还有表情按钮：%q", tt.Texts())
+	}
+}
+
 // 评论在评论列表第一页里找不到时，仍可用 payload 的 from_user uuid 与楼层
 // 组装请求，不会因为一次读评论失败就把入口变成死路。
 func TestNotificationInteractFallsBackToPayload(t *testing.T) {
