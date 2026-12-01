@@ -2,8 +2,8 @@ package main
 
 import "strings"
 
-// 系统通知的内容：一条消息转成平台通知的标题、正文，以及通知 id 与消息 id
-// 之间的编解码。列表与消息中心的展示字段在 notifications.go。
+// 系统通知的内容：一条消息转成平台通知的标题、正文与操作者头像，以及通知 id
+// 与消息 id 之间的编解码。列表与消息中心的展示字段在 notifications.go。
 
 // nativeNotice is what the platform actually shows. Target is where a click
 // should land; the app resolves it on the UI thread, never on the platform's
@@ -14,6 +14,11 @@ type nativeNotice struct {
 	Body   string
 	Target string
 	Silent bool // 不播提示音（由通知设置里的「提示音」开关决定）
+	// Avatar 是操作者的头像地址，Image 是它转成的 PNG：系统通知用它替换
+	// 应用图标，收到谁的消息就显示谁的头像（见 notice_avatar.go）。没有操作者
+	// 的消息（系统、升级等）留空，通知退回应用图标。
+	Avatar string
+	Image  []byte
 }
 
 // notificationNative turns a message into the native notification text:
@@ -48,6 +53,12 @@ func notificationNative(n *notification) nativeNotice {
 		ID:     notificationNativeID(n.ID),
 		Title:  truncate(title, 80),
 		Target: v.TargetURL,
+		Avatar: v.ActorAvatar,
+	}
+	// 表态是聚合事件，没有单一操作者：用第一个表态人的头像，总比整条通知只剩
+	// 应用图标更像「有人来找你」。
+	if notice.Avatar == "" && len(v.Reaction.People) > 0 {
+		notice.Avatar = v.Reaction.People[0].Avatar
 	}
 	notice.Body = truncate(strings.Join(lines, "\n"), noticeBodyMax)
 	return notice

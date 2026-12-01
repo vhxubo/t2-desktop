@@ -43,6 +43,7 @@ func showNativeNotice(n nativeNotice) error {
 		ID:     n.ID,
 		Title:  n.Title,
 		Body:   n.Body,
+		Image:  n.Image,
 		Silent: n.Silent,
 	}).Show()
 }
@@ -433,13 +434,16 @@ func (a *app) showNotices(notices []nativeNotice) {
 	}
 	if a.win == nil {
 		// 无头测试：同步送达，便于断言。
+		a.attachNoticeImages(notices)
 		for _, n := range notices {
 			_ = notify(n)
 		}
 		return
 	}
-	// 平台通知可能等待授权，不能卡住 UI 线程。
+	// 平台通知可能等待授权，不能卡住 UI 线程。头像也可能要下载一次，一并放到
+	// 后台：通知晚几百毫秒出现，也胜过先弹一张应用图标。
 	go func() {
+		a.attachNoticeImages(notices)
 		for _, n := range notices {
 			_ = notify(n)
 		}

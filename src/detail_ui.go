@@ -493,10 +493,16 @@ func (a *app) fetchImage(raw string) ([]byte, error) {
 // 请求地址先经 imageRequestURL 适配图片代理：2Libra 的 wsrv.nl 代理默认把
 // gif 转成动画 WebP，而桌面端解不了动画 WebP，去掉转码参数才能拿到原图。
 func fetchImageBytes(hc *http.Client, raw string) ([]byte, error) {
+	return fetchImageBytesWithin(hc, raw, 20*time.Second)
+}
+
+// fetchImageBytesWithin 与 fetchImageBytes 相同，但超时由调用方给：通知头像
+// 不能等满 20 秒，否则消息比头像还晚到（见 notice_avatar.go）。
+func fetchImageBytesWithin(hc *http.Client, raw string, timeout time.Duration) ([]byte, error) {
 	if _, err := parseImageURL(raw); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageRequestURL(raw), nil)
 	if err != nil {
