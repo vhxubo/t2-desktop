@@ -102,6 +102,7 @@ func (a *app) publish(fn func()) {
 func (a *app) rebuildMarkdownViews() {
 	post, comment, bio := a.mdStyles()
 	a.md = newMarkdownOptions(a, post, false, false)
+	a.feedMd = newMarkdownOptions(a, feedTextStyle, false, true)
 	a.commentMd = a.newCommentMarkdownOptions(comment, false, false)
 	a.commentMdLight = a.newCommentMarkdownOptions(comment, true, false)
 	a.commentMdList = a.newCommentMarkdownOptions(comment, false, true)

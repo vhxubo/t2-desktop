@@ -298,6 +298,9 @@ type app struct {
 	emojiLoading bool
 	emojiTried   bool
 	md           *markdown.Options
+	// feedMd 是动态行正文的 Markdown 选项：和详情页正文共用同一套块渲染，
+	// 只换成列表用的紧凑字号并让点击落到整行（shareSelection）。
+	feedMd *markdown.Options
 	// commentMd 是评论正文的 Markdown 选项：与正文同一套渲染，字号更小
 	// （commentTextStyle），让评论区比正文紧凑一号。浅色主题另有一份
 	// commentMdLight，把引用 / 代码 / 表格这些辅助块铺成 Lobe 派生的淡灰；

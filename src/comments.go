@@ -34,8 +34,8 @@ type rowExtra struct {
 	ReplyToAvatar string // 被回复人的头像地址（通常同父评论作者）
 	ReplyToBadges []badgeInfo
 	ReplyToIsPro  bool
-	// Content 是评论的原始 Markdown 正文：评论行走详情页同款 Markdown 渲染。
-	// Excerpt 仍保留，供动态行与纯文本场景（原生通知、筛选）使用。
+	// Content 是帖子 / 评论的原始 Markdown 正文：列表行走详情页同款 Markdown
+	// 渲染。Excerpt 仍保留，供纯文本场景（原生通知、筛选）与没有正文的行使用。
 	Content   string
 	Excerpt   string
 	Quote     string
@@ -610,6 +610,7 @@ func topicExtra(o object, author, avatar string, badges []badgeInfo, pro bool, n
 		AuthorAvatar: avatar,
 		AuthorBadges: badges,
 		AuthorIsPro:  pro,
+		Content:      content,
 		Excerpt:      truncate(commentExcerpt(content), 240),
 		NodeLabel:    nodeName,
 		When:         when,

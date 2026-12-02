@@ -165,15 +165,17 @@ func (a *app) richRow(c *ui.Context, it Item, open func(Item), watchLater bool) 
 			})
 
 			// 帖子行保留标题；评论行的正文在下面作为摘要展示。标题字号比
-			// 作者、节点等辅助信息大一档，和主列表行保持一致。
-			if !comment && it.Title != "" {
+			// 作者、节点等辅助信息大一档，和主列表行保持一致。动态没有独立
+			// 标题、拿正文当标题时，下面的 Markdown 视图已经画出这段正文，
+			// 不再重复显示一遍带标记的原文。
+			if !comment && it.Title != "" && !(x.Content != "" && cleanText(x.Content) == it.Title) {
 				ui.Text(c, it.Title).FontSize(tk.FontSizeLG).MaxLines(2).TextColor(titleColor)
 			}
 			body := x.Excerpt
 			if body == "" && comment {
 				body = it.Title
 			}
-			if body != "" {
+			if body != "" || (!comment && x.Content != "") {
 				if comment {
 					// 评论正文与详情页走同一个 Markdown 渲染入口：表情短码、
 					// @提及、链接与配图都按评论区的排版画，不再读去掉标记的
@@ -192,8 +194,13 @@ func (a *app) richRow(c *ui.Context, it Item, open func(Item), watchLater bool) 
 					} else {
 						a.commentBodyView(c, src, a.emojis, true)
 					}
+				} else if x.Content != "" {
+					// 动态 / 帖子正文和详情页正文共用 Markdown 渲染：配图按
+					// 图片画出来，表情短码、链接、列表也按同一套排版显示。
+					// 读过的跟着标题一起压灰。
+					a.feedBodyView(c, x.Content, read)
 				} else {
-					// 动态的正文仍是一段摘要：读过的跟着标题一起置灰，没读的
+					// 接口没给原始正文时退回摘要：读过的用四级文字色，没读的
 					// 用次级文字色，和标题分层。
 					a.excerptView(c, body, excerptStyle{
 						Size: richPreviewFontSize, LineHeight: 1.55,
