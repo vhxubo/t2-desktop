@@ -937,7 +937,9 @@ func TestCoinSignConflictMarksSignedToday(t *testing.T) {
 	a.coins.sign = coinSignStatus{Known: true, Signed: false, Streak: 2}
 	a.signInNow()
 	waitCoin(t, "重复签到按已签到处理", func() bool {
-		return !a.coins.signBusy && a.coins.sign.Signed && a.coins.sign.Streak == 3
+		// 冲突分支还会异步重拉金币基础状态并写缓存；等它落盘后再结束用例，
+		// 免得后台写入撞上 t.TempDir 的清理。
+		return !a.coins.signBusy && a.coins.sign.Signed && a.coins.sign.Streak == 3 && a.coins.baseLoaded
 	})
 	mu.Lock()
 	gotPosts := posts
