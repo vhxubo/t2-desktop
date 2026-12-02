@@ -605,8 +605,8 @@ func TestTopicEditWindowSavesAndUpdatesPage(t *testing.T) {
 	if err := tt.Click("保存修改"); err != nil {
 		t.Fatalf("点不到保存：%v", err)
 	}
-	// 等提示入队，不等窗口关掉：关窗口在提示之前，两者之间还隔着几步。
-	waitForToast(t, a, "帖子已更新")
+	// 提示可能已被这一帧领走画进窗口，队列与窗口都要看。
+	waitForShownToast(t, a, tt, "帖子已更新")
 
 	calls, _, _, body := rec.snapshot()
 	if len(calls) != 1 || calls[0] != "POST /api/v1/topics/a1b2/edit" {
@@ -698,8 +698,8 @@ func TestReplyEditWindowUpdatesComment(t *testing.T) {
 	if err := tt.Click("保存修改"); err != nil {
 		t.Fatalf("点不到保存：%v", err)
 	}
-	// 等提示入队，不等窗口关掉：关窗口在提示之前，两者之间还隔着几步。
-	waitForToast(t, a, "评论已更新")
+	// 提示可能已被这一帧领走画进窗口，队列与窗口都要看。
+	waitForShownToast(t, a, tt, "评论已更新")
 
 	calls, _, _, body := rec.snapshot()
 	if len(calls) != 1 || calls[0] != "POST /api/v1/replies/c1/edit" {

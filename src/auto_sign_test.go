@@ -70,10 +70,10 @@ func TestAutoSignAlreadySignedStaysQuiet(t *testing.T) {
 	a := autoSignTestApp(t, srv.URL+"/api")
 
 	a.maybeAutoSignIn()
-	waitCoin(t, "已签到时查询今日状态", func() bool { return gets.Load() == 1 })
-	if !a.coins.sign.Signed {
-		t.Fatal("已签到的状态没有同步进界面")
-	}
+	// GET 计数在服务端处理时就加了，界面状态还要等 publish 回来；直接等结果。
+	waitCoin(t, "已签到时查询今日状态", func() bool {
+		return gets.Load() == 1 && a.coins.sign.Signed
+	})
 	tt := ui.NewTester(a.view, 1080, 720)
 	tt.Frame()
 	if tt.HasText("签到成功") {

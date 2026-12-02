@@ -484,9 +484,11 @@ func TestAutoLoadRestrictedIsQuiet(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		readRestrictedCall(t, got)
 	}
+	// 直接等失败原因落盘：loading 在同一帧里先清零，拿它当完成信号会
+	// 在 err 赋值前抢跑。
 	waitFor(t, func() bool {
 		for _, kind := range []string{"info", "auction", "bids"} {
-			if d2.restricted.load(kind).loading {
+			if d2.restricted.load(kind).err == "" {
 				return false
 			}
 		}

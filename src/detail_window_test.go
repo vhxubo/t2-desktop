@@ -389,9 +389,11 @@ func TestNotificationInOpenDetailWindowRefetchesBeforeLocating(t *testing.T) {
 	if len(a.detailWindows) != 1 || a.detail != d {
 		t.Fatal("通知目标已在详情窗口时应该复用那扇窗口和状态")
 	}
-	if d.focusID != "c2" || !d.focusPending {
-		t.Errorf("没有重新定位到通知指向的评论：focusID=%q pending=%v", d.focusID, d.focusPending)
-	}
+	// 重拉可能在断言前就完成并清掉游标：两种状态都算定位已安排，
+	// 最终是否落到那条评论由下面的 display 断言收口。
+	waitFor(t, func() bool {
+		return (d.focusID == "c2" && d.focusPending) || replyIndexByID(d.display, "c2") >= 0
+	}, "没有重新定位到通知指向的评论")
 	if d.notifID != "n1" || d.notifCommentID != "c2" {
 		t.Errorf("待已读记账落错了状态：%+v", d)
 	}
